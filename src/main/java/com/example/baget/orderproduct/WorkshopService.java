@@ -402,11 +402,12 @@ public class WorkshopService {
     private void aggregate(long id) {
         long remaining=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0 AND production_state<>'STOPPED'",Long.class,id);
         long stopped=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_state='STOPPED'",Long.class,id);
+        long pendingStopped=db.queryForObject("SELECT COUNT(*) FROM order_products p WHERE p.order_no=? AND p.active=1 AND p.production_state='STOPPED' AND NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id AND (fs.decision='KEEP_ADVANCE' OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))))",Long.class,id);
+        long completed=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",Long.class,id);
         var total=db.queryForObject("SELECT COALESCE(SUM(actual_total),0) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",BigDecimal.class,id);
-        // Keep the order in the refusal column while any product-level cancellation awaits financial settlement.
-        int orderStatus=stopped>0?10:(remaining==0?3:2);
+        int orderStatus=pendingStopped>0?10:(remaining>0?2:(completed>0?3:5));
         db.update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3,5,10) THEN ? ELSE StatusOrder END WHERE OrderNo=?",
-            remaining==0 && stopped==0,total,orderStatus,id);
+            remaining==0 && pendingStopped==0,total,orderStatus,id);
         if(remaining==0) db.update("UPDATE orders SET ItemsTotal=?,TotalCost=(SELECT COALESCE(SUM(COALESCE(Cost,0)*actual_consumption),0) FROM items WHERE OrderNo=?) WHERE OrderNo=?",total,id,id);
     }
     private void audit(long id,long pid,String action,String note,Authentication auth) {
