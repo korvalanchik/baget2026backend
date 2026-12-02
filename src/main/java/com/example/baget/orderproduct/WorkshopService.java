@@ -83,6 +83,10 @@ public class WorkshopService {
         },id);
         return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products,stopRequests(id));
     }
+    public List<StopRequestView> stopRequestsForOrder(long orderNo,Authentication auth) {
+        orders.read(orderNo,auth);
+        return stopRequests(orderNo);
+    }
     private List<StopRequestView> stopRequests(long orderNo) {
         return db.query("SELECT id,initiator,reason_type,reason_code,note,actor,created_at,status FROM workshop_stop_requests WHERE order_no=? ORDER BY created_at DESC,id DESC",
             (rs,n)->{

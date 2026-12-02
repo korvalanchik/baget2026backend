@@ -17,6 +17,12 @@ public class WorkshopStopRequestController {
         this.workshop = workshop;
     }
 
+    @GetMapping("/orders/{orderNo}")
+    public List<WorkshopService.StopRequestView> forOrder(@org.springframework.web.bind.annotation.PathVariable long orderNo,
+            Authentication authentication) {
+        return workshop.stopRequestsForOrder(orderNo,authentication);
+    }
+
     @GetMapping("/pending")
     public List<Map<String,Object>> pending(Authentication authentication) {
         return workshop.pendingStopRequests(authentication);
