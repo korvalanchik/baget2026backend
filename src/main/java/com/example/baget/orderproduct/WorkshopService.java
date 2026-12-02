@@ -255,8 +255,8 @@ public class WorkshopService {
             BigDecimal remaining=((BigDecimal)row.get("originalAmount")).subtract((BigDecimal)row.get("refundedAmount"));
             String kind=String.valueOf(row.get("accountKind"));
             String instrument=String.valueOf(row.get("paymentInstrument"));
-            boolean requiresPrro=!"BANK".equals(kind) || !"BANK_TRANSFER".equals(instrument);
-            BigDecimal max=remaining.min(availableForSettlement).max(BigDecimal.ZERO);
+            boolean requiresPrro=WorkshopFinancialSettlementRules.requiresPrro(kind,instrument);
+            BigDecimal max=WorkshopFinancialSettlementRules.maxSettlementAmount((BigDecimal)row.get("originalAmount"),(BigDecimal)row.get("refundedAmount"),availableForSettlement,BigDecimal.ZERO);
             row.put("remainingAmount",remaining);
             row.put("maxSettlementAmount",max);
             row.put("requiresPrro",requiresPrro);
@@ -305,15 +305,15 @@ public class WorkshopService {
                 || ((Number)source.get("customer_id")).longValue()!=customerId)
             throw conflict("Обране надходження не є активним авансом цього клієнта");
         BigDecimal refunded=db.queryForObject("SELECT COALESCE(SUM(-amount),0) FROM customer_transactions WHERE parent_transaction_id=? AND type='REFUND' AND active=1",BigDecimal.class,request.sourceTransactionId());
-        BigDecimal sourceRemaining=((BigDecimal)source.get("amount")).subtract(refunded);
-        BigDecimal availableForSettlement=availableAdvance(customerId).subtract(retainedAdvance(orderNo,productId)).max(BigDecimal.ZERO);
-        BigDecimal max=sourceRemaining.min(availableForSettlement);
+        BigDecimal currentAdvance=availableAdvance(customerId);
+        BigDecimal retainedForOtherProducts=retainedAdvance(orderNo,productId);
+        BigDecimal max=WorkshopFinancialSettlementRules.maxSettlementAmount((BigDecimal)source.get("amount"),refunded,currentAdvance,retainedForOtherProducts);
         if(request.amount().compareTo(max)>0) throw conflict("Сума перевищує доступний невикористаний аванс. Максимум: "+max);
         String instrument=String.valueOf(source.get("payment_instrument"));
         if(instrument.isBlank() && request.paymentInstrument()!=null) instrument=request.paymentInstrument().trim();
         if("BANK".equals(source.get("account_kind")) && instrument.isBlank())
             throw conflict("Для старого банківського надходження оберіть фактичний засіб оплати: IBAN-переказ, POS, інтернет-еквайринг або QR.");
-        boolean requiresPrro=!"BANK".equals(source.get("account_kind")) || !"BANK_TRANSFER".equals(instrument);
+        boolean requiresPrro=WorkshopFinancialSettlementRules.requiresPrro(String.valueOf(source.get("account_kind")),instrument);
         String prroStatus="NOT_REQUIRED";
         Long refundTransactionId=null;
         Long cashAccountId=((Number)source.get("cash_account_id")).longValue();
