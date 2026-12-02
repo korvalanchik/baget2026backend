@@ -160,6 +160,7 @@ public class WorkshopService {
             throw conflict("Для замовлення вже оформлено рахунок. Потрібне окреме узгодження");
         var targets=v.products().stream().filter(p->!p.confirmed() && p.state()!=State.STOPPED).toList();
         if(targets.isEmpty()) throw conflict("Немає незавершених виробів, які можна припинити");
+        db.update("UPDATE orders SET workshop_mode=1 WHERE OrderNo=?",id);
         for(var product:targets) {
             if(product.rework()!=null && product.rework().get("active")!=null)
                 throw conflict("Спочатку завершіть або узгодьте відкрите доопрацювання виробу "+product.id());
