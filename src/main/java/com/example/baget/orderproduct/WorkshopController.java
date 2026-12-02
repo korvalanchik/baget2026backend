@@ -64,11 +64,6 @@ public class WorkshopController {
             @Valid @RequestBody WorkshopService.StopFinancialRequest r,Authentication a) {
         return service.settleStoppedFinance(orderNo,productId,r,a);
     }
-    @PostMapping("/{productId}/stop/materials") public WorkshopService.View settleStoppedMaterials(
-            @PathVariable("orderNo") long orderNo,@PathVariable("productId") long productId,
-            @Valid @RequestBody WorkshopService.MaterialSettlementRequest r,Authentication a) {
-        return service.settleStoppedMaterials(orderNo,productId,r,a);
-    }
     @PostMapping("/{productId}/complete") public WorkshopService.View complete(@PathVariable("orderNo") long orderNo,
             @PathVariable("productId") long productId, @Valid @RequestBody CalculatedOrderController.Revision r, Authentication a) {
         return service.complete(orderNo,productId,r.expectedRevision(),a);
