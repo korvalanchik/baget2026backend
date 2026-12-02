@@ -199,6 +199,8 @@ public class WorkshopService {
             var stock=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
             var other=db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,part,pid);
             var debit=WorkshopMaterialSettlementMath.stockDebit(line.used(),line.scrapped());
+            if(!ProductionRules.canConsume(stock,other,line.taken()))
+                throw conflict("Фактично взята кількість матеріалу "+part+" перевищує доступний фізичний залишок");
             if(!ProductionRules.canConsume(stock,other,debit))
                 throw conflict("Недостатньо вільного залишку матеріалу "+part+" для списання використаного та непридатного");
         }
