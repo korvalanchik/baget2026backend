@@ -66,13 +66,13 @@ class WorkshopServiceTest {
     @Test void completionReleasesOnlySelectedProductAndPostsOnce() {
         when(db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=?",BigDecimal.class,100L)).thenReturn(n("10"));
         when(db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,100L,10L)).thenReturn(n("5"));
-        when(db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0 AND production_state<>'STOPPED'",Long.class,1L)).thenReturn(1L);
+        when(db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0 AND production_state<>'STOPPED' AND production_state<>'STOPPED'",Long.class,1L)).thenReturn(1L);
         when(db.queryForObject("SELECT COALESCE(SUM(actual_total),0) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",BigDecimal.class,1L)).thenReturn(n("50"));
         service.complete(1,10,7,auth);
         verify(reservations).releaseProduct(10,"master");
         verify(reservations,never()).release(anyLong(),anyString());
         verify(db).update("UPDATE parts SET OnHand=? WHERE PartNo=?",n("5"),100L);
-        verify(db).update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3) THEN ? ELSE StatusOrder END WHERE OrderNo=?",false,n("50"),2,1L);
+        verify(db).update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3,5,10) THEN ? ELSE StatusOrder END WHERE OrderNo=?",false,n("50"),2,1L);
     }
     @Test void nonForemanCannotMutateEvenWithForgedAuthenticationAuthorities() {
         when(users.findByUsername("master")).thenReturn(Optional.empty());
@@ -80,7 +80,7 @@ class WorkshopServiceTest {
         verifyNoInteractions(reservations);
     }
     @Test void savedActualsReplaceDemandWithoutPhysicalConsumption() {
-        when(db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0",Long.class,1L)).thenReturn(1L);
+        when(db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0 AND production_state<>'STOPPED'",Long.class,1L)).thenReturn(1L);
         when(db.queryForObject("SELECT COALESCE(SUM(actual_total),0) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",BigDecimal.class,1L)).thenReturn(n("0"));
         service.save(1,10,new WorkshopService.Correction(7,n("300"),n("400"),"Уточнено витрату",List.of(new ProductionService.Actual(1,n("3"),n("300"),n("400")))),auth);
         verify(reservations).productionDemand(10,100,n("3"),"master");
