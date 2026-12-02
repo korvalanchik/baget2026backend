@@ -11,6 +11,7 @@ import com.example.baget.util.TransactionException;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -25,6 +26,7 @@ public class AdvanceAllocationService {
     private final OrdersRepository ordersRepository;
     private final CustomerTransactionMapper customerTransactionMapper;
     private final com.example.baget.ledger.LedgerService ledgerService;
+    private final JdbcTemplate db;
 
     @Transactional
     public List<CustomerTransactionDTO> allocateAdvance(
