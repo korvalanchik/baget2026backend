@@ -337,9 +337,16 @@ public class WorkshopService {
         requireFinanceOperator(auth);
         var rows=db.queryForList("SELECT id,order_no,initiator,reason_type,reason_code,note,actor,created_at,status FROM workshop_stop_requests WHERE status='PENDING_SETTLEMENT' ORDER BY created_at,id");
         var visible=new ArrayList<Map<String,Object>>();
+        var user=users.findByUsername(auth.getName()).orElseThrow(()->
+                new PreviewException(HttpStatus.FORBIDDEN,"ACCESS_DENIED","Користувача не знайдено"));
+        boolean administrator=user.getRoles().stream().anyMatch(r->"ROLE_ADMIN".equals(r.getName()));
+        var allowedBranches=user.getAllowedBranches().stream().map(b->b.getName()).collect(java.util.stream.Collectors.toSet());
         for(var row:rows) {
             long orderNo=((Number)row.get("order_no")).longValue();
-            try { orders.read(orderNo,auth); } catch(RuntimeException denied) { continue; }
+            if(!administrator) {
+                String branchName=db.queryForObject("SELECT b.BranchName FROM orders o JOIN branches b ON b.BranchNo=o.BranchNo WHERE o.OrderNo=?",String.class,orderNo);
+                if(!allowedBranches.contains(branchName)) continue;
+            }
             long requestId=((Number)row.get("id")).longValue();
             row.put("productIds",db.queryForList("SELECT product_id FROM workshop_stop_request_products WHERE request_id=? ORDER BY product_id",Long.class,requestId));
             row.put("products",db.queryForList("SELECT p.id,p.client_product_id,p.production_state,COALESCE(ms.material_done,0) AS materialSettled,COALESCE(fs.financial_done,0) AS financialSettled FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id LEFT JOIN (SELECT product_id,1 AS material_done FROM product_stop_material_settlements GROUP BY product_id) ms ON ms.product_id=p.id LEFT JOIN (SELECT product_id,MAX(CASE WHEN decision='KEEP_ADVANCE' OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')) THEN 1 ELSE 0 END) AS financial_done FROM product_stop_financial_settlements GROUP BY product_id) fs ON fs.product_id=p.id WHERE rp.request_id=? ORDER BY p.id",requestId));
