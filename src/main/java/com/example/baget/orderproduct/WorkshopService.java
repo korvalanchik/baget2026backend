@@ -299,26 +299,30 @@ public class WorkshopService {
     private List<Map<String,Object>> advanceSources(long customerId,long orderNo,long productId,BigDecimal availableForSettlement) {
         var rows=db.queryForList("""
             SELECT ct.id AS sourceTransactionId,ct.type AS sourceType,ct.invoice_id AS invoiceId,
-                   ct.amount AS originalAmount,ct.created_at AS createdAt,le.cash_account_id AS cashAccountId,
+                   CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ABS(ct.amount) ELSE ct.amount END AS originalAmount,
+                   ct.created_at AS createdAt,le.cash_account_id AS cashAccountId,
                    a.name AS accountName,a.kind AS accountKind,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS paymentInstrument,
                    po.status AS originalPrroStatus,po.fiscal_document_id AS originalFiscalDocumentId,
                    COALESCE((SELECT SUM(-r.amount) FROM customer_transactions r WHERE r.parent_transaction_id=ct.id AND r.type='REFUND' AND r.active=1),0) AS refundedAmount,
                    i.invoice_no AS invoiceNo
               FROM customer_transactions ct
-              JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN'
-                   AND le.category=CASE WHEN ct.type='ADVANCE' THEN 'CUSTOMER_ADVANCE' ELSE 'PAYMENT_RECEIVED' END
+              JOIN customer_transactions original_source
+                   ON original_source.id=CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ct.parent_transaction_id ELSE ct.id END
+              JOIN ledger_entries le ON le.customer_tx_id=original_source.id AND le.direction='IN'
+                   AND le.category=CASE WHEN original_source.type='ADVANCE' THEN 'CUSTOMER_ADVANCE' ELSE 'PAYMENT_RECEIVED' END
                    AND le.cash_account_id IS NOT NULL
               JOIN cash_accounts a ON a.id=le.cash_account_id
               LEFT JOIN invoices i ON i.id=ct.invoice_id
-              LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type',ct.type))
+              LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',original_source.id,'type',original_source.type))
               LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key
               LEFT JOIN prro_operations po ON po.id=pl.operation_id
-             WHERE ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT') AND ct.active=1 AND ct.amount>0
-               AND (ct.type='ADVANCE' OR ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
+             WHERE ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT','ADVANCE_ALLOCATION') AND ct.active=1
+               AND (ct.type='ADVANCE' OR (ct.type='ADVANCE_ALLOCATION' AND ct.parent_transaction_id IS NOT NULL AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
+                    OR (ct.type='PAYMENT' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)))
                AND NOT EXISTS (SELECT 1 FROM product_stop_financial_settlements done WHERE done.product_id=? AND done.source_transaction_id=ct.id)
              ORDER BY ct.created_at DESC,ct.id DESC
-            """,customerId,orderNo,productId);
+            """,customerId,orderNo,orderNo,productId);
         for(var row:rows) {
             BigDecimal original=(BigDecimal)row.get("originalAmount"), refunded=(BigDecimal)row.get("refundedAmount");
             String type=String.valueOf(row.get("sourceType")), kind=String.valueOf(row.get("accountKind"));
@@ -347,12 +351,19 @@ public class WorkshopService {
         BigDecimal available=availableAdvance(customerId),retained=retainedAdvance(orderNo,productId);
         BigDecimal availableForSettlement=available.subtract(retained).max(BigDecimal.ZERO);
         var sources=advanceSources(customerId,orderNo,productId,availableForSettlement);
+        Long unlinkedAllocations=db.queryForObject("""
+            SELECT COUNT(*) FROM customer_transactions a
+             WHERE a.customer_id=? AND a.type='ADVANCE_ALLOCATION' AND a.active=1
+               AND a.parent_transaction_id IS NULL
+               AND a.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)
+            """,Long.class,customerId,orderNo);
         boolean hasPrior=db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0;
         var result=new LinkedHashMap<String,Object>();
         result.put("orderNo",orderNo); result.put("productId",productId); result.put("customerId",customerId);
         result.put("availableAdvance",available); result.put("alreadyRetainedForOtherProducts",retained);
         result.put("availableForSettlement",availableForSettlement); result.put("sources",sources);
-        result.put("hasPriorSettlements",hasPrior); result.put("canRecordNoPayment",sources.isEmpty()&&!hasPrior);
+        result.put("hasPriorSettlements",hasPrior); result.put("unlinkedAdvanceAllocations",unlinkedAllocations);
+        result.put("canRecordNoPayment",sources.isEmpty()&&!hasPrior&&unlinkedAllocations==0);
         result.put("cashRefundAccounts",cash.refundAccountOptions(auth,true));
         result.put("nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
         return result;
@@ -394,7 +405,8 @@ public class WorkshopService {
             if(request.sourceTransactionId()!=null||request.amount().signum()!=0)throw conflict("Для рішення «Надходжень не було» не можна передавати джерело або суму");
             if(db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0)throw conflict("Для виробу вже є фінансові записи");
             var found=advanceSources(customerId,orderNo,productId,availableAdvance(customerId).subtract(retainedAdvance(orderNo,productId)).max(BigDecimal.ZERO));
-            if(!found.isEmpty())throw conflict("Знайдено надходження коштів. Оберіть джерело для врегулювання");
+            if(!found.isEmpty() || db.queryForObject("SELECT COUNT(*) FROM customer_transactions a WHERE a.customer_id=? AND a.type='ADVANCE_ALLOCATION' AND a.active=1 AND a.parent_transaction_id IS NULL AND a.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)",Long.class,customerId,orderNo)>0)
+                throw conflict("Знайдено надходження або історичні зарахування авансу без джерела. Потрібна звірка перед підтвердженням відсутності коштів");
             db.update("""
                 INSERT INTO product_stop_financial_settlements
                   (product_id,source_transaction_id,source_type,invoice_id,decision,amount,reason_code,note,refund_transaction_id,
@@ -406,24 +418,29 @@ public class WorkshopService {
         }
         if(request.sourceTransactionId()==null||request.amount().signum()<=0)throw conflict("Оберіть конкретне джерело надходження та суму");
         var rows=db.queryForList("""
-            SELECT ct.id,ct.customer_id,ct.branch_id,ct.amount,ct.type,ct.invoice_id,ct.active,le.cash_account_id,
+            SELECT ct.id,ct.customer_id,ct.branch_id,
+                   CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ABS(ct.amount) ELSE ct.amount END AS amount,
+                   ct.type,ct.invoice_id,ct.active,le.cash_account_id,
                    a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,
                    po.status AS original_prro_status
               FROM customer_transactions ct
-              JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN'
-                   AND le.category=CASE WHEN ct.type='ADVANCE' THEN 'CUSTOMER_ADVANCE' ELSE 'PAYMENT_RECEIVED' END AND le.cash_account_id IS NOT NULL
+              JOIN customer_transactions original_source
+                   ON original_source.id=CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ct.parent_transaction_id ELSE ct.id END
+              JOIN ledger_entries le ON le.customer_tx_id=original_source.id AND le.direction='IN'
+                   AND le.category=CASE WHEN original_source.type='ADVANCE' THEN 'CUSTOMER_ADVANCE' ELSE 'PAYMENT_RECEIVED' END AND le.cash_account_id IS NOT NULL
               JOIN cash_accounts a ON a.id=le.cash_account_id
-              LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type',ct.type))
+              LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',original_source.id,'type',original_source.type))
               LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key
               LEFT JOIN prro_operations po ON po.id=pl.operation_id
-             WHERE ct.id=? AND ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT') AND ct.active=1 FOR UPDATE
+             WHERE ct.id=? AND ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT','ADVANCE_ALLOCATION') AND ct.active=1
+               AND (ct.type<>'ADVANCE_ALLOCATION' OR ct.parent_transaction_id IS NOT NULL) FOR UPDATE
             """,request.sourceTransactionId(),customerId);
         if(rows.size()!=1)throw conflict("Не вдалося однозначно визначити початкове надходження");
         var source=rows.get(0); String sourceType=String.valueOf(source.get("type"));
         if(request.decision()==FinancialDecision.KEEP_ADVANCE&&!"ADVANCE".equals(sourceType))throw conflict("Рішення «Залишити аванс» доступне лише для авансового надходження");
-        if(request.decision()==FinancialDecision.KEEP_PAYMENT&&!"PAYMENT".equals(sourceType))throw conflict("Рішення «Залишити оплату» доступне лише для оплати рахунку");
+        if(request.decision()==FinancialDecision.KEEP_PAYMENT&&!Set.of("PAYMENT","ADVANCE_ALLOCATION").contains(sourceType))throw conflict("Рішення «Залишити оплату» доступне лише для оплати рахунку або зарахованого авансу");
         Long invoiceId=source.get("invoice_id")==null?null:((Number)source.get("invoice_id")).longValue();
-        if("PAYMENT".equals(sourceType)&&(invoiceId==null||db.queryForObject("SELECT COUNT(*) FROM invoice_orders WHERE invoice_id=? AND order_no=?",Long.class,invoiceId,orderNo)==0))
+        if(Set.of("PAYMENT","ADVANCE_ALLOCATION").contains(sourceType)&&(invoiceId==null||db.queryForObject("SELECT COUNT(*) FROM invoice_orders WHERE invoice_id=? AND order_no=?",Long.class,invoiceId,orderNo)==0))
             throw conflict("Оплата рахунку не належить цьому замовленню");
         BigDecimal refunded=db.queryForObject("SELECT COALESCE(SUM(-amount),0) FROM customer_transactions WHERE parent_transaction_id=? AND type='REFUND' AND active=1",BigDecimal.class,request.sourceTransactionId());
         BigDecimal max=((BigDecimal)source.get("amount")).subtract(refunded).max(BigDecimal.ZERO);
