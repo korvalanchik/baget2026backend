@@ -355,6 +355,9 @@ public class WorkshopService {
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS paymentInstrument,
                    po.status AS originalPrroStatus,po.fiscal_document_id AS originalFiscalDocumentId,
                    COALESCE((SELECT SUM(-r.amount) FROM customer_transactions r WHERE r.parent_transaction_id=ct.id AND r.type='REFUND' AND r.active=1),0) AS refundedAmount,
+                   COALESCE((SELECT SUM(fs.amount) FROM product_stop_financial_settlements fs
+                             WHERE fs.source_transaction_id=ct.id AND fs.product_id<>?
+                               AND fs.decision IN ('KEEP_ADVANCE','KEEP_PAYMENT')),0) AS reservedAmount,
                    i.invoice_no AS invoiceNo
               FROM customer_transactions ct
               JOIN customer_transactions original_source
@@ -372,14 +375,18 @@ public class WorkshopService {
                     OR (ct.type='PAYMENT' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)))
                AND NOT EXISTS (SELECT 1 FROM product_stop_financial_settlements done WHERE done.product_id=? AND done.source_transaction_id=ct.id)
              ORDER BY ct.created_at DESC,ct.id DESC
-            """,customerId,orderNo,orderNo,productId);
+            """,customerId,orderNo,orderNo,productId,productId);
         for(var row:rows) {
             BigDecimal original=(BigDecimal)row.get("originalAmount"), refunded=(BigDecimal)row.get("refundedAmount");
             String type=String.valueOf(row.get("sourceType")), kind=String.valueOf(row.get("accountKind"));
             BigDecimal remaining=original.subtract(refunded).max(BigDecimal.ZERO);
             BigDecimal max;
             if("ADVANCE".equals(type))max=WorkshopFinancialSettlementRules.maxSettlementAmount(original,refunded,availableForSettlement,BigDecimal.ZERO);
-            else max=invoiceSourceShare(orderNo,productId,((Number)row.get("invoiceId")).longValue(),original).min(remaining);
+            else {
+                BigDecimal reserved=(BigDecimal)row.get("reservedAmount");
+                max=invoiceSourceShare(orderNo,productId,((Number)row.get("invoiceId")).longValue(),original)
+                        .min(remaining.subtract(reserved).max(BigDecimal.ZERO));
+            }
             String instrument=String.valueOf(row.get("paymentInstrument"));
             boolean requires=WorkshopFinancialSettlementRules.requiresPrro(kind,instrument);
             row.put("remainingAmount",remaining); row.put("maxSettlementAmount",max); row.put("requiresPrro",requires);
@@ -477,7 +484,10 @@ public class WorkshopService {
                    CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ABS(ct.amount) ELSE ct.amount END AS amount,
                    ct.type,ct.invoice_id,ct.active,le.cash_account_id,
                    a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,
-                   po.status AS original_prro_status
+                   po.status AS original_prro_status,
+                   COALESCE((SELECT SUM(fs.amount) FROM product_stop_financial_settlements fs
+                             WHERE fs.source_transaction_id=ct.id AND fs.product_id<>?
+                               AND fs.decision IN ('KEEP_ADVANCE','KEEP_PAYMENT')),0) AS reserved_amount
               FROM customer_transactions ct
               JOIN customer_transactions original_source
                    ON original_source.id=CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ct.parent_transaction_id ELSE ct.id END
@@ -489,7 +499,7 @@ public class WorkshopService {
               LEFT JOIN prro_operations po ON po.id=pl.operation_id
              WHERE ct.id=? AND ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT','ADVANCE_ALLOCATION') AND ct.active=1
                AND (ct.type<>'ADVANCE_ALLOCATION' OR ct.parent_transaction_id IS NOT NULL) FOR UPDATE
-            """,request.sourceTransactionId(),customerId);
+            """,productId,request.sourceTransactionId(),customerId);
         if(rows.size()!=1)throw conflict("Не вдалося однозначно визначити початкове надходження");
         var source=rows.get(0); String sourceType=String.valueOf(source.get("type"));
         if(request.decision()==FinancialDecision.KEEP_ADVANCE&&!"ADVANCE".equals(sourceType))throw conflict("Рішення «Залишити аванс» доступне лише для авансового надходження");
@@ -502,7 +512,8 @@ public class WorkshopService {
         BigDecimal sourceRemaining=sourceAmount.subtract(refunded).max(BigDecimal.ZERO);
         BigDecimal max=sourceRemaining;
         if("ADVANCE".equals(sourceType))max=WorkshopFinancialSettlementRules.maxSettlementAmount(sourceAmount,refunded,availableAdvance(customerId),retainedAdvance(orderNo,productId));
-        else max=invoiceSourceShare(orderNo,productId,invoiceId,sourceAmount).min(sourceRemaining);
+        else max=invoiceSourceShare(orderNo,productId,invoiceId,sourceAmount)
+                .min(sourceRemaining.subtract((BigDecimal)source.get("reserved_amount")).max(BigDecimal.ZERO));
         if(request.amount().compareTo(max)!=0)throw conflict("Потрібно врегулювати весь залишок обраного джерела: "+max+" грн. Кожне надходження врегульовується окремо");
         String instrument=String.valueOf(source.get("payment_instrument"));
         if(instrument.isBlank()&&request.paymentInstrument()!=null)instrument=request.paymentInstrument().trim();
