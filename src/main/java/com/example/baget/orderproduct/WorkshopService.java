@@ -53,7 +53,7 @@ public class WorkshopService {
     public record FinancialSettlement(long sourceTransactionId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
     public record View(long orderNo,long revision,int status,boolean canEdit,boolean canSettleFinance,List<Product> products) {}
     public enum FinancialDecision { KEEP_ADVANCE, REFUND }
-    public record StopFinancialRequest(@Positive long expectedRevision,@Positive long sourceTransactionId,@NotNull FinancialDecision decision,@NotNull @DecimalMin("0.01") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Pattern(regexp="COMPANY_FAULT|CLIENT_REQUEST|OTHER") String reasonCode,@Size(max=1000) String note) {}
+    public record StopFinancialRequest(@Positive long expectedRevision,@Positive long sourceTransactionId,@NotNull FinancialDecision decision,@NotNull @DecimalMin("0.01") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Pattern(regexp="COMPANY_FAULT|CLIENT_REQUEST|OTHER") String reasonCode,@jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER|BANK_TRANSFER") String paymentInstrument,@Size(max=1000) String note) {}
     public record Correction(@Positive long expectedRevision,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal widthMm,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal heightMm,
@@ -260,6 +260,7 @@ public class WorkshopService {
             row.put("remainingAmount",remaining);
             row.put("maxSettlementAmount",max);
             row.put("requiresPrro",requiresPrro);
+            row.put("requiresPaymentInstrument","BANK".equals(kind) && instrument.isBlank());
             row.put("canRefund",max.signum()>0 && (!requiresPrro || "FISCALIZED".equals(row.get("originalPrroStatus"))));
             if(row.get("originalPrroStatus")==null) row.put("originalPrroStatus","NOT_PREPARED");
         }
@@ -308,8 +309,11 @@ public class WorkshopService {
         BigDecimal availableForSettlement=availableAdvance(customerId).subtract(retainedAdvance(orderNo,productId)).max(BigDecimal.ZERO);
         BigDecimal max=sourceRemaining.min(availableForSettlement);
         if(request.amount().compareTo(max)>0) throw conflict("Сума перевищує доступний невикористаний аванс. Максимум: "+max);
-        boolean requiresPrro=!"BANK".equals(source.get("account_kind"))
-                || !"BANK_TRANSFER".equals(String.valueOf(source.get("payment_instrument")));
+        String instrument=String.valueOf(source.get("payment_instrument"));
+        if(instrument.isBlank() && request.paymentInstrument()!=null) instrument=request.paymentInstrument().trim();
+        if("BANK".equals(source.get("account_kind")) && instrument.isBlank())
+            throw conflict("Для старого банківського надходження оберіть фактичний засіб оплати: IBAN-переказ, POS, інтернет-еквайринг або QR.");
+        boolean requiresPrro=!"BANK".equals(source.get("account_kind")) || !"BANK_TRANSFER".equals(instrument);
         String prroStatus="NOT_REQUIRED";
         Long refundTransactionId=null;
         Long cashAccountId=((Number)source.get("cash_account_id")).longValue();
@@ -325,10 +329,10 @@ public class WorkshopService {
                     "STOP-REFUND-"+productId,note,auth);
             if(requiresPrro) prroStatus="PENDING";
         }
-        db.update("INSERT INTO product_stop_financial_settlements(product_id,source_transaction_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,requires_prro,prro_status,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        db.update("INSERT INTO product_stop_financial_settlements(product_id,source_transaction_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,payment_instrument,requires_prro,prro_status,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 productId,request.sourceTransactionId(),request.decision().name(),request.amount(),request.reasonCode(),
                 request.note()==null?"":request.note().trim(),refundTransactionId,cashAccountId,
-                requiresPrro && request.decision()==FinancialDecision.REFUND,prroStatus,auth.getName());
+                instrument.isBlank()?null:instrument,requiresPrro && request.decision()==FinancialDecision.REFUND,prroStatus,auth.getName());
         audit(orderNo,productId,"FINANCIAL_SETTLEMENT",
                 request.decision()==FinancialDecision.KEEP_ADVANCE?"Аванс залишено на балансі клієнта":"Проведено повернення авансу клієнту",auth);
         aggregate(orderNo);
