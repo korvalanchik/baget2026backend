@@ -349,13 +349,12 @@ public class WorkshopService {
                 rs.getString(9),rs.getString(10),rs.getObject(11,LocalDateTime.class)),productId);
         return rows.isEmpty()?null:rows.get(0);
     }
-    public void markRefundFiscalized(long refundTransactionId,Authentication auth) {
-        requireFinanceOperator(auth);
-        var rows=db.queryForList("SELECT p.order_no,p.id FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE fs.refund_transaction_id=? AND fs.requires_prro=1",refundTransactionId);
+    public void markRefundPrroStatus(long refundTransactionId,String status) {
+        if(!Set.of("FISCALIZED","REJECTED","UNKNOWN_RESULT").contains(status)) throw new IllegalArgumentException("Unsupported refund PRRO status");
+        var rows=db.queryForList("SELECT p.order_no FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE fs.refund_transaction_id=? AND fs.requires_prro=1",refundTransactionId);
         if(rows.size()!=1) throw conflict("Не знайдено фінансове врегулювання для чека повернення");
-        long orderNo=((Number)rows.get(0).get("order_no")).longValue(),productId=((Number)rows.get(0).get("id")).longValue();
-        db.update("UPDATE product_stop_financial_settlements SET prro_status='FISCALIZED' WHERE refund_transaction_id=? AND prro_status IN ('PENDING','UNKNOWN_RESULT')",refundTransactionId);
-        audit(orderNo,productId,"REFUND_FISCALIZED","ДПС підтвердила чек повернення",auth);
+        long orderNo=((Number)rows.get(0).get("order_no")).longValue();
+        db.update("UPDATE product_stop_financial_settlements SET prro_status=? WHERE refund_transaction_id=? AND prro_status<>'FISCALIZED'",status,refundTransactionId);
         aggregate(orderNo);
     }
     public View complete(long id,long pid,long revision,Authentication auth) {
