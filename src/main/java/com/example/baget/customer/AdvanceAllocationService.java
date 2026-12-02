@@ -110,5 +110,5 @@ public class AdvanceAllocationService {
         return List.copyOf(result);
     }
 
-    private record AdvanceSource(long id,BigDecimal available) {}
+    record AdvanceSource(long id,BigDecimal available) {}
 }
