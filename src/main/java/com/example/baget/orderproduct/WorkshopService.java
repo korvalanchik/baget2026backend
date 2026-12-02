@@ -69,7 +69,7 @@ public class WorkshopService {
                 .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_FOREMAN").contains(r.getName()))).orElse(false);
     }
     public View view(long id,Authentication auth) {
-        var order=orders.read(id,auth); // Database roles and branch scope are authoritative.
+        var order=orders.readForWorkshop(id,auth); // Database roles and branch scope are authoritative.
         var lines=production.view(id,auth).lines();
         var products=db.query("SELECT * FROM order_products WHERE order_no=? AND active=1 ORDER BY id",(rs,n)-> {
             long pid=rs.getLong("id");
@@ -84,7 +84,7 @@ public class WorkshopService {
         return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products,stopRequests(id));
     }
     public List<StopRequestView> stopRequestsForOrder(long orderNo,Authentication auth) {
-        orders.read(orderNo,auth);
+        orders.readForWorkshop(orderNo,auth);
         return stopRequests(orderNo);
     }
     private List<StopRequestView> stopRequests(long orderNo) {

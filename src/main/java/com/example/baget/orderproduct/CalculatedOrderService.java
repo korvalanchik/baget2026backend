@@ -48,11 +48,13 @@ public class CalculatedOrderService {
                        String phone,String address,String notice,LocalDate dueDate,
                        String deadlineApprovalStatus,String deadlineApprovedBy,Instant deadlineApprovedAt,
                        BigDecimal total,List<ProductView> products) {}
-    private User access(Authentication auth,String branch) {
+    private User access(Authentication auth,String branch) { return access(auth,branch,false); }
+    private User access(Authentication auth,String branch,boolean allowFinanceRead) {
         if(auth==null || !auth.isAuthenticated()) throw error(HttpStatus.UNAUTHORIZED,"AUTH_REQUIRED","Увійдіть до системи");
         var user=users.findByUsername(auth.getName()).orElseThrow(()->error(HttpStatus.FORBIDDEN,"ACCESS_DENIED","Користувача не знайдено"));
         var roles=user.getRoles().stream().map(Role::getName).toList();
-        if(roles.stream().noneMatch(Set.of("ROLE_ADMIN","ROLE_COUNTER","ROLE_LEVEL2","ROLE_MANAGER","ROLE_SELLER","ROLE_FOREMAN")::contains))
+        if(roles.stream().noneMatch(Set.of("ROLE_ADMIN","ROLE_COUNTER","ROLE_LEVEL2","ROLE_MANAGER","ROLE_SELLER","ROLE_FOREMAN").contains
+                || (allowFinanceRead && Set.of("ROLE_ACCOUNTANT","ROLE_BOOKKEEPER").contains(role))))
             throw error(HttpStatus.FORBIDDEN,"ACCESS_DENIED","Немає права оформлення замовлення");
         if(!roles.contains("ROLE_ADMIN") && user.getAllowedBranches().stream().noneMatch(b->b.getName().equals(branch)))
             throw error(HttpStatus.FORBIDDEN,"BRANCH_ACCESS_DENIED","Немає доступу до цієї філії");
@@ -191,6 +193,12 @@ public class CalculatedOrderService {
             throw error(HttpStatus.CONFLICT,"ORDER_LOCKED","Редагування/скасування доступне лише до виробництва й виставлення рахунку. Фактичні витрати та фінансові операції потребують окремого узгодження");
     }
     public View read(long orderNo,Authentication auth) {
+        return readInternal(orderNo,auth,false);
+    }
+    public View readForWorkshop(long orderNo,Authentication auth) {
+        return readInternal(orderNo,auth,true);
+    }
+    private View readInternal(long orderNo,Authentication auth,boolean allowFinanceRead) {
         db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR SHARE",Long.class,orderNo);
         var headers=db.query("SELECT o.calculation_revision,o.StatusOrder,b.BranchName,o.commerce_mode,o.CustNo,c.Company,c.Mobile,c.Addr1,o.Notice,o.ShipDate,o.deadline_approval_status,ua.username,o.deadline_approved_at,o.ItemsTotal "
                         + "FROM orders o JOIN branches b ON b.BranchNo=o.BranchNo JOIN customer c ON c.CustNo=o.CustNo "
@@ -199,7 +207,7 @@ public class CalculatedOrderService {
                         rs.getDate(10)==null?null:rs.getDate(10).toLocalDate(),rs.getString(11),rs.getString(12),
                         rs.getTimestamp(13)==null?null:rs.getTimestamp(13).toInstant(),rs.getBigDecimal(14),List.of()),orderNo);
         if(headers.isEmpty()) throw error(HttpStatus.NOT_FOUND,"ORDER_NOT_FOUND","Замовлення не знайдено");
-        var h=headers.get(0);access(auth,h.branchName());
+        var h=headers.get(0);access(auth,h.branchName(),allowFinanceRead);
         if(h.revision()==0) throw bad("Це замовлення створено у старій формі");
         var products=db.query("SELECT id,client_product_id,configuration,calculation,total FROM order_products WHERE order_no=? AND active=1 ORDER BY id",
                 (rs,n)->new ProductView(rs.getLong(1),rs.getString(2),decode(rs.getString(3)),decode(rs.getString(4)),rs.getBigDecimal(5),reservations.balances(rs.getLong(1))),orderNo);

@@ -55,7 +55,7 @@ public class ProductionService {
         return db.queryForObject("SELECT calculation_revision,StatusOrder,production_finalized,production_total,(SELECT MAX(inv.invoice_no) FROM invoice_orders io JOIN invoices inv ON inv.id=io.invoice_id WHERE io.order_no=orders.OrderNo AND inv.lifecycle='ACTIVE') FROM orders WHERE OrderNo=?",
             (rs,n)->new View(id,rs.getLong(1),rs.getInt(2),rs.getBoolean(3),rs.getBigDecimal(4),(Long)rs.getObject(5),lines(id)),id);
     }
-    private void accessView(long id,Authentication auth) { orders.read(id,auth); }
+    private void accessView(long id,Authentication auth) { orders.readForWorkshop(id,auth); }
     private List<Line> lines(long id) {
         return db.query("SELECT i.ItemNo,i.order_product_id,p.client_product_id,i.PartNo,m.Description,i.calculation_role,i.calculation_unit,i.planned_consumption,i.actual_consumption,i.actual_width_mm,i.actual_height_mm,i.billing_unit_price,i.actual_amount,i.stock_material FROM items i JOIN order_products p ON p.id=i.order_product_id JOIN parts m ON m.PartNo=i.PartNo WHERE i.OrderNo=? ORDER BY i.ItemNo",
             (rs,n)->new Line(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getLong(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getBigDecimal(8),rs.getBigDecimal(9),rs.getBigDecimal(10),rs.getBigDecimal(11),rs.getBigDecimal(12),rs.getBigDecimal(13),rs.getBoolean(14)),id);
