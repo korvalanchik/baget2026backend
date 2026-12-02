@@ -630,22 +630,43 @@ public class WorkshopService {
             JsonNode configuration,List<ProductionService.Line> lines,BigDecimal total,String actor) {}
     private void aggregate(long id) {
         long remaining=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0 AND production_state<>'STOPPED'",Long.class,id);
-        long pendingStopped=db.queryForObject("SELECT COUNT(*) FROM order_products p WHERE p.order_no=? AND p.active=1 AND p.production_state='STOPPED' AND NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id AND (fs.decision='KEEP_ADVANCE' OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))))",Long.class,id);
+        long pendingStopped=db.queryForObject("""
+            SELECT COUNT(*) FROM order_products p
+             WHERE p.order_no=? AND p.active=1 AND p.production_state='STOPPED'
+               AND (
+                   NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id)
+                   OR EXISTS(SELECT 1 FROM product_stop_financial_settlements fs
+                              WHERE fs.product_id=p.id AND NOT (
+                                  fs.decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT')
+                                  OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))
+                              ))
+               )
+            """,Long.class,id);
         long completed=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",Long.class,id);
         var total=db.queryForObject("SELECT COALESCE(SUM(actual_total),0) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",BigDecimal.class,id);
         int orderStatus=remaining>0?2:(pendingStopped>0?10:(completed>0?3:5));
         db.update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3,5,10) THEN ? ELSE StatusOrder END WHERE OrderNo=?",
             remaining==0 && pendingStopped==0,total,orderStatus,id);
         if(remaining==0) db.update("UPDATE orders SET ItemsTotal=?,TotalCost=(SELECT COALESCE(SUM(COALESCE(Cost,0)*actual_consumption),0) FROM items WHERE OrderNo=?) WHERE OrderNo=?",total,id,id);
-        db.update("UPDATE workshop_stop_requests r SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE r.order_no=? AND r.status='PENDING_SETTLEMENT' AND NOT EXISTS ("
-                + "SELECT 1 FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id "
-                + "WHERE rp.request_id=r.id AND ("
-                + "EXISTS(SELECT 1 FROM items i WHERE i.order_product_id=p.id AND i.stock_material=1 "
-                + "AND NOT EXISTS(SELECT 1 FROM product_stop_material_settlements ms WHERE ms.product_id=p.id AND ms.part_no=i.PartNo)) "
-                + "OR NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id "
-                + "AND (fs.decision='KEEP_ADVANCE' OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))))"
-                + "))",id);
+        db.update("""
+            UPDATE workshop_stop_requests r SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP(6)
+             WHERE r.order_no=? AND r.status='PENDING_SETTLEMENT'
+               AND NOT EXISTS (
+                   SELECT 1 FROM workshop_stop_request_products rp
+                   JOIN order_products p ON p.id=rp.product_id
+                    WHERE rp.request_id=r.id AND (
+                        EXISTS(SELECT 1 FROM items i WHERE i.order_product_id=p.id AND i.stock_material=1
+                               AND NOT EXISTS(SELECT 1 FROM product_stop_material_settlements ms
+                                               WHERE ms.product_id=p.id AND ms.part_no=i.PartNo))
+                        OR NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id)
+                        OR EXISTS(SELECT 1 FROM product_stop_financial_settlements fs
+                                   WHERE fs.product_id=p.id AND NOT (
+                                       fs.decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT')
+                                       OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))
+                                   ))
+                    )
+               )
+            """,id);
     }
     private void audit(long id,long pid,String action,String note,Authentication auth) {
         db.update("UPDATE order_products SET production_revision=production_revision+1 WHERE id=?",pid);
