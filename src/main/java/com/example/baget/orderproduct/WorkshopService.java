@@ -205,14 +205,19 @@ public class WorkshopService {
         for(long part:expectedParts) {
             var line=submitted.get(part);
             var debit=WorkshopMaterialSettlementMath.stockDebit(line.used(),line.scrapped());
+            long itemNo=p.lines().stream().filter(l->l.material() && l.partNo()==part).mapToLong(ProductionService.Line::itemNo).min().orElseThrow();
             if(debit.signum()>0) {
                 var before=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
                 var after=before.subtract(debit);
-                long itemNo=p.lines().stream().filter(l->l.material() && l.partNo()==part).mapToLong(ProductionService.Line::itemNo).min().orElseThrow();
                 db.update("UPDATE parts SET OnHand=? WHERE PartNo=?",after,part);
                 db.update("INSERT INTO inventory_movements(order_no,item_no,part_no,quantity_delta,stock_before,stock_after,actor) VALUES(?,?,?,?,?,?,?)",
                     id,itemNo,part,debit.negate(),before,after,auth.getName());
+                ConsumptionCost.capture(db,id,itemNo);
             }
+            // Reconcile item-level actual consumption with the final aggregate for this material.
+            // One row carries the aggregate when the same stock part is used by several item lines.
+            db.update("UPDATE items SET actual_consumption=0 WHERE OrderNo=? AND order_product_id=? AND PartNo=?",id,pid,part);
+            db.update("UPDATE items SET actual_consumption=? WHERE OrderNo=? AND order_product_id=? AND ItemNo=?",debit,id,pid,itemNo);
             db.update("INSERT INTO product_stop_material_settlements(product_id,part_no,taken,used,returned,scrapped,note,actor) VALUES(?,?,?,?,?,?,?,?)",
                 pid,part,line.taken(),line.used(),line.returned(),line.scrapped(),line.note()==null?"":line.note().trim(),auth.getName());
         }
