@@ -138,7 +138,7 @@ public class PrroRefundCheckService {
         var header=new PrroXmlDocumentBuilder.PacketHeader(device.rroFn(),taxpayerNumber,device.rroFn(),operation.id(),timestamp);
         BigDecimal amount=source.amount().setScale(2,java.math.RoundingMode.UNNECESSARY);
         var check=new PrroXmlDocumentBuilder.CheckDocument(header,PrroXmlDocumentBuilder.ReceiptType.RETURN,
-                List.of(new PrroXmlDocumentBuilder.SaleItem(1,null,"Повернення авансу клієнту",amount,BigDecimal.ONE,null,properties.getTaxCode(),null)),
+                List.of(new PrroXmlDocumentBuilder.SaleItem(1,null,"Аванс клієнта",amount,BigDecimal.ONE,null,properties.getTaxCode(),null)),
                 List.of(new PrroXmlDocumentBuilder.Payment(2,payment.type(),payment.name(),amount)),
                 new PrroXmlDocumentBuilder.ReceiptClosing(3,operation.localNumber(),amount,amount,null,
                         List.of(new PrroXmlDocumentBuilder.TaxBreakdown(properties.getTaxCode(),null,null,null,null,null,null))));
