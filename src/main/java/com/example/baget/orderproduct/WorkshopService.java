@@ -278,7 +278,7 @@ public class WorkshopService {
     private boolean financeOperator(Authentication auth) {
         if(auth==null || !auth.isAuthenticated()) return false;
         return users.findByUsername(auth.getName()).map(u->u.getRoles().stream()
-                .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_COUNTER").contains(r.getName()))).orElse(false);
+                .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_COUNTER","ROLE_ACCOUNTANT","ROLE_BOOKKEEPER").contains(r.getName()))).orElse(false);
     }
     private void requireFinanceOperator(Authentication auth) {
         if(!financeOperator(auth)) throw new PreviewException(HttpStatus.FORBIDDEN,"FINANCE_SETTLEMENT_REQUIRED",
@@ -329,6 +329,20 @@ public class WorkshopService {
                 "nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
     }
 
+    public List<Map<String,Object>> pendingStopRequests(Authentication auth) {
+        requireFinanceOperator(auth);
+        var rows=db.queryForList("SELECT id,order_no,initiator,reason_type,reason_code,note,actor,created_at,status FROM workshop_stop_requests WHERE status='PENDING_SETTLEMENT' ORDER BY created_at,id");
+        var visible=new ArrayList<Map<String,Object>>();
+        for(var row:rows) {
+            long orderNo=((Number)row.get("order_no")).longValue();
+            try { orders.read(orderNo,auth); } catch(RuntimeException denied) { continue; }
+            long requestId=((Number)row.get("id")).longValue();
+            row.put("productIds",db.queryForList("SELECT product_id FROM workshop_stop_request_products WHERE request_id=? ORDER BY product_id",Long.class,requestId));
+            row.put("products",db.queryForList("SELECT p.id,p.client_product_id,p.production_state,COALESCE(ms.material_done,0) AS materialSettled,COALESCE(fs.financial_done,0) AS financialSettled FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id LEFT JOIN (SELECT product_id,1 AS material_done FROM product_stop_material_settlements GROUP BY product_id) ms ON ms.product_id=p.id LEFT JOIN (SELECT product_id,MAX(CASE WHEN decision='KEEP_ADVANCE' OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')) THEN 1 ELSE 0 END) AS financial_done FROM product_stop_financial_settlements GROUP BY product_id) fs ON fs.product_id=p.id WHERE rp.request_id=? ORDER BY p.id",requestId));
+            visible.add(row);
+        }
+        return visible;
+    }
     public View settleStoppedFinance(long orderNo,long productId,StopFinancialRequest request,Authentication auth) {
         requireFinanceOperator(auth);
         if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,orderNo).isEmpty())
@@ -468,7 +482,7 @@ public class WorkshopService {
         db.update("UPDATE workshop_stop_requests r SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP(6) WHERE r.order_no=? AND r.status='PENDING_SETTLEMENT' AND NOT EXISTS (
             SELECT 1 FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id
             WHERE rp.request_id=r.id AND (
-                NOT EXISTS(SELECT 1 FROM product_stop_material_settlements ms WHERE ms.product_id=p.id)
+                EXISTS(SELECT 1 FROM items i WHERE i.order_product_id=p.id AND i.stock_material=1 AND NOT EXISTS(SELECT 1 FROM product_stop_material_settlements ms WHERE ms.product_id=p.id AND ms.part_no=i.PartNo))
                 OR NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id
                     AND (fs.decision='KEEP_ADVANCE' OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))))
             )
