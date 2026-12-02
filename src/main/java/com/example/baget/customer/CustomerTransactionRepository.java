@@ -38,8 +38,16 @@ public interface CustomerTransactionRepository extends JpaRepository<CustomerTra
         coalesce(sum(ct.amount), 0)
     from CustomerTransaction ct
     where
-        ct.type in (com.example.baget.customer.CustomerTransactionType.ADVANCE,
-                    com.example.baget.customer.CustomerTransactionType.ADVANCE_ALLOCATION)
+        (
+            ct.type in (com.example.baget.customer.CustomerTransactionType.ADVANCE,
+                        com.example.baget.customer.CustomerTransactionType.ADVANCE_ALLOCATION)
+            or (ct.type = com.example.baget.customer.CustomerTransactionType.REFUND
+                and exists (
+                    select parent.id from CustomerTransaction parent
+                    where parent.id = ct.parentTransactionId
+                      and parent.type = com.example.baget.customer.CustomerTransactionType.ADVANCE
+                ))
+        )
         and ct.customer.custNo = :customerId
         and ct.active = true
     """)
