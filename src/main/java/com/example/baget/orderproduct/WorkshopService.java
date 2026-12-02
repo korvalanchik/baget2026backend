@@ -21,6 +21,8 @@ import static com.example.baget.orderproduct.WorkshopRules.State;
 public class WorkshopService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.example.baget.commercial.CommercialService commercial;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.example.baget.cash.CashService cash;
     private final JdbcTemplate db;
     private final CalculatedOrderService orders;
     private final ProductionService production;
@@ -37,7 +39,7 @@ public class WorkshopService {
             String note,String master,LocalDateTime acceptedAt,LocalDateTime completedAt,boolean confirmed,
             BigDecimal total,Long confirmedRevision,JsonNode confirmedCalculation,JsonNode configuration,
             List<ProductionService.Line> lines,List<Event> events,Map<String,Object> rework,
-            boolean materialSettled,List<MaterialSettlement> materialSettlements) {}
+            boolean materialSettled,List<MaterialSettlement> materialSettlements, boolean financialSettled,FinancialSettlement financialSettlement) {}
     public record MaterialSettlement(long partNo,BigDecimal taken,BigDecimal used,BigDecimal returned,
             BigDecimal scrapped,String note,String actor,LocalDateTime at) {}
     public record MaterialSettlementLine(@Positive long partNo,
@@ -48,7 +50,10 @@ public class WorkshopService {
             @Size(max=1000) String note) {}
     public record MaterialSettlementRequest(@Positive long expectedRevision,
             @NotEmpty @Size(max=500) List<@NotNull @Valid MaterialSettlementLine> lines) {}
-    public record View(long orderNo,long revision,int status,boolean canEdit,List<Product> products) {}
+    public record FinancialSettlement(long sourceTransactionId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
+    public record View(long orderNo,long revision,int status,boolean canEdit,boolean canSettleFinance,List<Product> products) {}
+    public enum FinancialDecision { KEEP_ADVANCE, REFUND }
+    public record StopFinancialRequest(@Positive long expectedRevision,@Positive long sourceTransactionId,@NotNull FinancialDecision decision,@NotNull @DecimalMin("0.01") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Pattern(regexp="COMPANY_FAULT|CLIENT_REQUEST|OTHER") String reasonCode,@Size(max=1000) String note) {}
     public record Correction(@Positive long expectedRevision,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal widthMm,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal heightMm,
@@ -71,9 +76,9 @@ public class WorkshopService {
                 rs.getObject("completed_at",LocalDateTime.class),rs.getBoolean("production_confirmed"),rs.getBigDecimal("actual_total"),
                 rs.getObject("confirmed_revision",Long.class),decode(rs.getString("confirmed_calculation")),decode(rs.getString("configuration")),
                 lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid),
-                materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid));
+                materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid),financialSettled(pid),financialSettlement(pid));
         },id);
-        return new View(id,order.revision(),order.statusOrder(),foreman(auth),products);
+        return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products);
     }
     private List<Event> events(long pid) {
         return db.query("SELECT revision,action,actor,note,created_at,snapshot FROM product_production_events WHERE order_product_id=? ORDER BY revision DESC",
