@@ -14,7 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Base64;
 import java.util.Objects;
 
-/** Submits a locally IIT-signed TEST CHK document to the DPS test endpoint. */
+/** Submits locally IIT-signed CHK documents for tests, payments and customer refunds. */
 @Service
 @ConditionalOnProperty(prefix = "baget.prro", name = "enabled", havingValue = "true")
 public class PrroTestCheckSubmissionService {
@@ -63,6 +63,13 @@ public class PrroTestCheckSubmissionService {
                 && !expectedPaymentRequestKey.equals(operation.sourceReference()))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "PRRO-операція не відповідає джерелу платежу або документу CHK.");
+        }
+
+        if ("REFUND".equals(expectedSource)) {
+            Long linkedOperation=db.query("SELECT operation_id FROM prro_refund_operation_links WHERE refund_transaction_id=?",
+                    rs->rs.next()?rs.getLong(1):null,Long.parseLong(expectedPaymentRequestKey));
+            if(linkedOperation==null || linkedOperation.longValue()!=operation.id())
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"PRRO-операція не прив'язана до цього повернення.");
         }
 
         Device device = db.query("""
