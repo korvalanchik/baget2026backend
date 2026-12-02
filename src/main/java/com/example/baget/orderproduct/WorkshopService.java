@@ -51,7 +51,10 @@ public class WorkshopService {
     public record MaterialSettlementRequest(@Positive long expectedRevision,
             @NotEmpty @Size(max=500) List<@NotNull @Valid MaterialSettlementLine> lines) {}
     public record FinancialSettlement(long sourceTransactionId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,Long refundCashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
-    public record View(long orderNo,long revision,int status,boolean canEdit,boolean canSettleFinance,List<Product> products) {}
+    public record StopRequestView(long id,String initiator,String reasonType,String reasonCode,String note,String actor,
+            LocalDateTime at,String status,List<Long> productIds) {}
+    public record View(long orderNo,long revision,int status,boolean canEdit,boolean canSettleFinance,
+            List<Product> products,List<StopRequestView> stopRequests) {}
     public enum FinancialDecision { KEEP_ADVANCE, REFUND }
     public record StopFinancialRequest(@Positive long expectedRevision,@Positive long sourceTransactionId,@NotNull FinancialDecision decision,@NotNull @DecimalMin("0.01") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Pattern(regexp="COMPANY_FAULT|CLIENT_REQUEST|OTHER") String reasonCode,@jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER|BANK_TRANSFER") String paymentInstrument,@Positive Long refundCashAccountId,@Size(max=1000) String note) {}
     public record Correction(@Positive long expectedRevision,
@@ -78,7 +81,30 @@ public class WorkshopService {
                 lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid),
                 materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid),financialSettled(pid),financialSettlement(pid));
         },id);
-        return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products);
+        return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products,stopRequests(id));
+    }
+    private List<StopRequestView> stopRequests(long orderNo) {
+        return db.query("SELECT id,initiator,reason_type,reason_code,note,actor,created_at,status FROM workshop_stop_requests WHERE order_no=? ORDER BY created_at DESC,id DESC",
+            (rs,n)->{
+                long requestId=rs.getLong("id");
+                var productIds=db.queryForList("SELECT product_id FROM workshop_stop_request_products WHERE request_id=? ORDER BY product_id",Long.class,requestId);
+                return new StopRequestView(requestId,rs.getString("initiator"),rs.getString("reason_type"),rs.getString("reason_code"),
+                    rs.getString("note"),rs.getString("actor"),rs.getObject("created_at",LocalDateTime.class),
+                    rs.getString("status"),productIds);
+            },orderNo);
+    }
+    private void createStopRequest(long orderNo,String initiator,String reasonType,String reasonCode,String note,
+            List<Long> productIds,Authentication auth) {
+        db.update("INSERT INTO workshop_stop_requests(order_no,initiator,reason_type,reason_code,note,actor) VALUES(?,?,?,?,?,?)",
+            orderNo,initiator,reasonType,reasonCode==null?"":reasonCode,note==null?"":note.trim(),auth.getName());
+        long requestId=db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+        for(long productId:productIds)
+            db.update("INSERT INTO workshop_stop_request_products(request_id,product_id) VALUES(?,?)",requestId,productId);
+    }
+    private boolean manager(Authentication auth) {
+        if(auth==null || !auth.isAuthenticated()) return false;
+        return users.findByUsername(auth.getName()).map(u->u.getRoles().stream()
+                .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_SELLER").contains(r.getName()))).orElse(false);
     }
     private List<Event> events(long pid) {
         return db.query("SELECT revision,action,actor,note,created_at,snapshot FROM product_production_events WHERE order_product_id=? ORDER BY revision DESC",
@@ -119,6 +145,7 @@ public class WorkshopService {
         if(p.state()!=State.WAITING || r.state()!=State.STOPPED)
             db.update("UPDATE order_products SET assigned_master=COALESCE(assigned_master,?),accepted_at=COALESCE(accepted_at,CURRENT_TIMESTAMP(6)) WHERE id=?",auth.getName(),pid);
         audit(id,pid,"STATE_"+r.state(),r.note(),auth);
+        if(r.state()==State.STOPPED) createStopRequest(id,"WORKSHOP","WORKSHOP_UNABLE","",r.note(),List.of(pid),auth);
         aggregate(id);
         return view(id,auth);
     }
@@ -151,9 +178,17 @@ public class WorkshopService {
         aggregate(id);
         return view(id,auth);
     }
-    public record StopOrderRequest(@Positive long expectedRevision,@NotBlank @Size(max=2000) String note) {}
+    public record StopOrderRequest(@Positive long expectedRevision,@NotBlank @Size(max=2000) String note,
+            @Size(max=60) String reasonCode) {}
+    public View initiateClientStop(long id,StopOrderRequest request,Authentication auth) {
+        if(!manager(auth)) throw new PreviewException(HttpStatus.FORBIDDEN,"MANAGER_REQUIRED","Ініціювати відмову клієнта може менеджер або адміністратор");
+        return stopOrderInternal(id,request,auth,"MANAGER","CLIENT_REFUSAL",request.reasonCode());
+    }
     public View stopOrder(long id,StopOrderRequest request,Authentication auth) {
         if(!foreman(auth)) throw new PreviewException(HttpStatus.FORBIDDEN,"FOREMAN_REQUIRED","Дія доступна майстру або адміністратору");
+        return stopOrderInternal(id,request,auth,"WORKSHOP","WORKSHOP_UNABLE","");
+    }
+    private View stopOrderInternal(long id,StopOrderRequest request,Authentication auth,String initiator,String reasonType,String reasonCode) {
         if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,id).isEmpty())
             throw conflict("Замовлення не знайдено");
         var v=view(id,auth);
@@ -177,6 +212,7 @@ public class WorkshopService {
             db.update("UPDATE order_products SET production_state='STOPPED' WHERE id=?",product.id());
             audit(id,product.id(),"STATE_STOPPED",request.note().trim(),auth);
         }
+        createStopRequest(id,initiator,reasonType,reasonCode,request.note(),targets.stream().map(Product::id).toList(),auth);
         aggregate(id);
         return view(id,auth);
     }
@@ -429,6 +465,14 @@ public class WorkshopService {
         db.update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3,5,10) THEN ? ELSE StatusOrder END WHERE OrderNo=?",
             remaining==0 && pendingStopped==0,total,orderStatus,id);
         if(remaining==0) db.update("UPDATE orders SET ItemsTotal=?,TotalCost=(SELECT COALESCE(SUM(COALESCE(Cost,0)*actual_consumption),0) FROM items WHERE OrderNo=?) WHERE OrderNo=?",total,id,id);
+        db.update("UPDATE workshop_stop_requests r SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP(6) WHERE r.order_no=? AND r.status='PENDING_SETTLEMENT' AND NOT EXISTS (
+            SELECT 1 FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id
+            WHERE rp.request_id=r.id AND (
+                NOT EXISTS(SELECT 1 FROM product_stop_material_settlements ms WHERE ms.product_id=p.id)
+                OR NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id
+                    AND (fs.decision='KEEP_ADVANCE' OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))))
+            )
+        )",id);
     }
     private void audit(long id,long pid,String action,String note,Authentication auth) {
         db.update("UPDATE order_products SET production_revision=production_revision+1 WHERE id=?",pid);

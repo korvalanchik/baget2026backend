@@ -47,6 +47,10 @@ public class WorkshopController {
             @PathVariable("productId") long productId, @Valid @RequestBody WorkshopService.Transition r, Authentication a) {
         return service.transition(orderNo,productId,r,a);
     }
+    @PostMapping("/stop/client") public WorkshopService.View initiateClientStop(
+            @PathVariable("orderNo") long orderNo,@Valid @RequestBody WorkshopService.StopOrderRequest r,Authentication a) {
+        return service.initiateClientStop(orderNo,r,a);
+    }
     @PostMapping("/stop") public WorkshopService.View stopOrder(
             @PathVariable("orderNo") long orderNo,@Valid @RequestBody WorkshopService.StopOrderRequest r,Authentication a) {
         return service.stopOrder(orderNo,r,a);
