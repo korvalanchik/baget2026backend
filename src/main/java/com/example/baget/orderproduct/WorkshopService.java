@@ -144,6 +144,33 @@ public class WorkshopService {
         aggregate(id);
         return view(id,auth);
     }
+    public record StopOrderRequest(@Positive long expectedRevision,@NotBlank @Size(max=2000) String note) {}
+    public View stopOrder(long id,StopOrderRequest request,Authentication auth) {
+        if(!foreman(auth)) throw new PreviewException(HttpStatus.FORBIDDEN,"FOREMAN_REQUIRED","Дія доступна майстру або адміністратору");
+        if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,id).isEmpty())
+            throw conflict("Замовлення не знайдено");
+        var v=view(id,auth);
+        if(v.revision()!=request.expectedRevision()) throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
+        if(Set.of(5,10).contains(v.status()) || Boolean.TRUE.equals(db.queryForObject(
+                "SELECT production_finalized FROM orders WHERE OrderNo=?",Boolean.class,id)))
+            throw conflict("Виконання замовлення вже остаточно припинено або завершено");
+        if(db.queryForObject("SELECT COUNT(*) FROM invoice_orders io WHERE io.order_no=? AND NOT EXISTS(SELECT 1 FROM invoice_products ip WHERE ip.invoice_id=io.invoice_id)",Long.class,id)>0)
+            throw conflict("Для замовлення вже оформлено рахунок. Потрібне окреме узгодження");
+        var targets=v.products().stream().filter(p->!p.confirmed() && p.state()!=State.STOPPED).toList();
+        if(targets.isEmpty()) throw conflict("Немає незавершених виробів, які можна припинити");
+        for(var product:targets) {
+            if(product.rework()!=null && product.rework().get("active")!=null)
+                throw conflict("Спочатку завершіть або узгодьте відкрите доопрацювання виробу "+product.id());
+            var parts=db.queryForList("SELECT part_no FROM material_reservations WHERE order_product_id=? AND active=1",Long.class,product.id());
+            reservations.lockParts(parts);
+            reservations.releaseProduct(product.id(),auth.getName());
+            for(long part:parts) reservations.refillPart(part,auth.getName());
+            db.update("UPDATE order_products SET production_state='STOPPED' WHERE id=?",product.id());
+            audit(id,product.id(),"STATE_STOPPED",request.note().trim(),auth);
+        }
+        aggregate(id);
+        return view(id,auth);
+    }
     public View settleStoppedMaterials(long id,long pid,MaterialSettlementRequest request,Authentication auth) {
         var p=locked(id,pid,request.expectedRevision(),auth);
         if(p.state()!=State.STOPPED) throw conflict("Матеріали можна врегулювати лише після припинення виробу");
