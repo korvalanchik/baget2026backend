@@ -296,6 +296,35 @@ public class WorkshopService {
         return db.queryForObject("SELECT COALESCE(SUM(fs.amount),0) FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE p.order_no=? AND p.id<>? AND fs.decision='KEEP_ADVANCE'",
                 BigDecimal.class,orderNo,excludeProductId);
     }
+    private BigDecimal invoiceSourceShare(long orderNo,long productId,long invoiceId,BigDecimal sourceAmount) {
+        var rows=db.queryForList("""
+            SELECT io.amount AS orderAmount,
+                   (SELECT COALESCE(SUM(x.amount),0) FROM invoice_orders x WHERE x.invoice_id=io.invoice_id) AS invoiceOrdersTotal,
+                   op.total AS productAmount,
+                   (SELECT COALESCE(SUM(x.total),0) FROM order_products x WHERE x.order_no=io.order_no AND x.active=1) AS orderProductsTotal,
+                   (SELECT COUNT(*) FROM order_products x WHERE x.order_no=io.order_no AND x.active=1) AS productCount,
+                   (SELECT COUNT(*) FROM invoice_orders x WHERE x.invoice_id=io.invoice_id) AS orderCount
+              FROM invoice_orders io JOIN order_products op ON op.order_no=io.order_no AND op.id=?
+             WHERE io.invoice_id=? AND io.order_no=? AND op.active=1
+            """,productId,invoiceId,orderNo);
+        if(rows.size()!=1)throw conflict("Не вдалося визначити частку оплати для виробу в рахунку");
+        var row=rows.get(0);
+        BigDecimal orderAmount=(BigDecimal)row.get("orderAmount");
+        BigDecimal invoiceTotal=(BigDecimal)row.get("invoiceOrdersTotal");
+        BigDecimal productAmount=(BigDecimal)row.get("productAmount");
+        BigDecimal productsTotal=(BigDecimal)row.get("orderProductsTotal");
+        long productCount=((Number)row.get("productCount")).longValue();
+        long orderCount=((Number)row.get("orderCount")).longValue();
+        if(invoiceTotal.signum()<=0 && orderCount==1)invoiceTotal=orderAmount;
+        if((productsTotal==null || productsTotal.signum()<=0) && productCount==1) {
+            productsTotal=BigDecimal.ONE; productAmount=BigDecimal.ONE;
+        }
+        if(invoiceTotal==null || invoiceTotal.signum()<=0 || productsTotal==null || productsTotal.signum()<=0
+                || orderAmount==null || productAmount==null || productAmount.signum()<0)
+            throw conflict("Не вдалося розподілити оплату рахунку між виробами. Потрібна перевірка складу рахунку");
+        return WorkshopFinancialSettlementRules.invoiceProductShare(sourceAmount,orderAmount,invoiceTotal,productAmount,productsTotal);
+    }
+
     private List<Map<String,Object>> advanceSources(long customerId,long orderNo,long productId,BigDecimal availableForSettlement) {
         var rows=db.queryForList("""
             SELECT ct.id AS sourceTransactionId,ct.type AS sourceType,ct.invoice_id AS invoiceId,
@@ -327,7 +356,9 @@ public class WorkshopService {
             BigDecimal original=(BigDecimal)row.get("originalAmount"), refunded=(BigDecimal)row.get("refundedAmount");
             String type=String.valueOf(row.get("sourceType")), kind=String.valueOf(row.get("accountKind"));
             BigDecimal remaining=original.subtract(refunded).max(BigDecimal.ZERO);
-            BigDecimal max="ADVANCE".equals(type)?WorkshopFinancialSettlementRules.maxSettlementAmount(original,refunded,availableForSettlement,BigDecimal.ZERO):remaining;
+            BigDecimal max;
+            if("ADVANCE".equals(type))max=WorkshopFinancialSettlementRules.maxSettlementAmount(original,refunded,availableForSettlement,BigDecimal.ZERO);
+            else max=invoiceSourceShare(orderNo,productId,((Number)row.get("invoiceId")).longValue(),original).min(remaining);
             String instrument=String.valueOf(row.get("paymentInstrument"));
             boolean requires=WorkshopFinancialSettlementRules.requiresPrro(kind,instrument);
             row.put("remainingAmount",remaining); row.put("maxSettlementAmount",max); row.put("requiresPrro",requires);
@@ -443,8 +474,11 @@ public class WorkshopService {
         if(Set.of("PAYMENT","ADVANCE_ALLOCATION").contains(sourceType)&&(invoiceId==null||db.queryForObject("SELECT COUNT(*) FROM invoice_orders WHERE invoice_id=? AND order_no=?",Long.class,invoiceId,orderNo)==0))
             throw conflict("Оплата рахунку не належить цьому замовленню");
         BigDecimal refunded=db.queryForObject("SELECT COALESCE(SUM(-amount),0) FROM customer_transactions WHERE parent_transaction_id=? AND type='REFUND' AND active=1",BigDecimal.class,request.sourceTransactionId());
-        BigDecimal max=((BigDecimal)source.get("amount")).subtract(refunded).max(BigDecimal.ZERO);
-        if("ADVANCE".equals(sourceType))max=WorkshopFinancialSettlementRules.maxSettlementAmount((BigDecimal)source.get("amount"),refunded,availableAdvance(customerId),retainedAdvance(orderNo,productId));
+        BigDecimal sourceAmount=(BigDecimal)source.get("amount");
+        BigDecimal sourceRemaining=sourceAmount.subtract(refunded).max(BigDecimal.ZERO);
+        BigDecimal max=sourceRemaining;
+        if("ADVANCE".equals(sourceType))max=WorkshopFinancialSettlementRules.maxSettlementAmount(sourceAmount,refunded,availableAdvance(customerId),retainedAdvance(orderNo,productId));
+        else max=invoiceSourceShare(orderNo,productId,invoiceId,sourceAmount).min(sourceRemaining);
         if(request.amount().compareTo(max)!=0)throw conflict("Потрібно врегулювати весь залишок обраного джерела: "+max+" грн. Кожне надходження врегульовується окремо");
         String instrument=String.valueOf(source.get("payment_instrument"));
         if(instrument.isBlank()&&request.paymentInstrument()!=null)instrument=request.paymentInstrument().trim();
