@@ -298,13 +298,22 @@ public class WorkshopService {
     }
     private boolean hasFinancialSourcesForOrder(long customerId,long orderNo) {
         Long count=db.queryForObject("""
-            SELECT COUNT(*) FROM customer_transactions ct
-             WHERE ct.customer_id=? AND ct.active=1 AND (
-                   (ct.type='ADVANCE' AND ct.amount>0)
-                OR (ct.type='PAYMENT' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
-                OR (ct.type='ADVANCE_ALLOCATION' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
-             )
-            """,Long.class,customerId,orderNo,orderNo);
+            SELECT COUNT(*) FROM (
+                SELECT ct.id
+                  FROM customer_transactions ct
+                 WHERE ct.customer_id=? AND ct.type='ADVANCE' AND ct.active=1 AND ct.amount>0
+                   AND ct.amount > COALESCE((SELECT SUM(-r.amount) FROM customer_transactions r
+                                             WHERE r.parent_transaction_id=ct.id AND r.type='REFUND' AND r.active=1),0)
+                               + COALESCE((SELECT SUM(-x.amount) FROM customer_transactions x
+                                           WHERE x.parent_transaction_id=ct.id AND x.type='ADVANCE_ALLOCATION' AND x.active=1),0)
+                UNION ALL
+                SELECT ct.id
+                  FROM customer_transactions ct
+                 WHERE ct.customer_id=? AND ct.active=1
+                   AND ct.type IN ('PAYMENT','ADVANCE_ALLOCATION')
+                   AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)
+            ) sources
+            """,Long.class,customerId,customerId,orderNo);
         return count!=null && count>0;
     }
 
