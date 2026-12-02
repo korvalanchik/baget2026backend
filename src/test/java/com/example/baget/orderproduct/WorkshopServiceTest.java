@@ -111,7 +111,7 @@ class WorkshopServiceTest {
     @Test void stoppingAfterSavedActualsPostsActualQuantityNotReservation() {
         when(db.queryForMap("SELECT COUNT(*) AS total,COUNT(actual_consumption) AS saved FROM items WHERE order_product_id=?",10L))
             .thenReturn(Map.of("total",1L,"saved",1L));
-        when(db.query("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id",
+        when(db.query(eq("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id"),
                 any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
             .thenReturn(List.<Object[]>of(new Object[]{100L,n("5")}));
         when(db.query(eq("SELECT ItemNo,PartNo,actual_consumption FROM items WHERE order_product_id=? AND stock_material=1 ORDER BY ItemNo"),
