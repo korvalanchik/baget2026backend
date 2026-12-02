@@ -101,6 +101,18 @@ public class CashService {
   }
   return paymentOptions(branch,a);
  }
+ /** Accounts eligible for customer refunds. Cash refunds stay cash; non-cash refunds stay on a bank account. */
+ public Object refundAccountOptions(Authentication a,boolean cashRefund){
+  var u=user(a);
+  if(!cashRefund&&!editor(u))throw denied();
+  var rows=db.queryForList("SELECT id,name,kind,branch_no FROM cash_accounts WHERE initialized=1 AND kind IN ("+(cashRefund?"'BRANCH_CASH','CENTRAL_CASH'":"'BANK'")+") ORDER BY kind,name");
+  return rows.stream().filter(acc->{
+   String kind=String.valueOf(acc.get("kind"));
+   if("CENTRAL_CASH".equals(kind)||"BANK".equals(kind))return editor(u);
+   long branchNo=num(acc,"branch_no");
+   return role(u,"ROLE_ADMIN")||u.getAllowedBranches().stream().anyMatch(b->b.getBranchNo()==branchNo);
+  }).map(acc->Map.of("id",acc.get("id"),"name",acc.get("name"),"kind",acc.get("kind"))).toList();
+ }
  public Object paymentOptions(long branch,Authentication a){var u=user(a);own(branch);boolean crossBranch=!role(u,"ROLE_ADMIN")&&!u.getAllowedBranches().stream().anyMatch(b->b.getBranchNo()==branch);if(crossBranch&&!role(u,"ROLE_ACCOUNTANT"))throw denied();if(crossBranch)return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND a.kind='BANK' ORDER BY a.name");branch(u,branch);return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND (a.kind='BANK' OR (a.kind='BRANCH_CASH' AND a.branch_no=?)"+(editor(u)?" OR a.kind='CENTRAL_CASH'":"")+") ORDER BY a.kind,a.name",branch);}
  public Object overview(Authentication a){return overview(a,null);}
  public Object overview(Authentication a,Long requestedBranch){var u=user(a);if(requestedBranch!=null)branch(u,requestedBranch);var all=db.queryForList("SELECT a.*,b.BranchName AS branchName,COALESCE(SUM(CASE WHEN l.direction='IN' THEN l.amount ELSE -l.amount END),0) AS balance FROM cash_accounts a JOIN branches b ON b.BranchNo=a.branch_no LEFT JOIN ledger_entries l ON l.cash_account_id=a.id GROUP BY a.id,b.BranchName ORDER BY a.id");var visible=all.stream().filter(r->{boolean allowed="BRANCH_CASH".equals(r.get("kind"))?(role(u,"ROLE_ADMIN")||u.getAllowedBranches().stream().anyMatch(b->b.getBranchNo()==num(r,"branch_no"))):editor(u);if(!allowed)return false;return requestedBranch==null||!"BRANCH_CASH".equals(r.get("kind"))||num(r,"branch_no")==requestedBranch;}).toList();
