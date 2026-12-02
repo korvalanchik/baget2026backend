@@ -99,7 +99,7 @@ class WorkshopServiceTest {
     @Test void stoppingBeforeProductionOnlyReleasesReservations() {
         when(db.queryForMap("SELECT COUNT(*) AS total,COUNT(actual_consumption) AS saved FROM items WHERE order_product_id=?",10L))
             .thenReturn(Map.of("total",1L,"saved",0L));
-        when(db.query("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id",
+        when(db.query(eq("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id"),
                 any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
             .thenReturn(List.<Object[]>of(new Object[]{100L,n("5")}));
         org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,"settleStoppedInventory",10L,false,"master");
@@ -114,7 +114,7 @@ class WorkshopServiceTest {
         when(db.query("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id",
                 any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
             .thenReturn(List.<Object[]>of(new Object[]{100L,n("5")}));
-        when(db.query("SELECT ItemNo,PartNo,actual_consumption FROM items WHERE order_product_id=? AND stock_material=1 ORDER BY ItemNo",
+        when(db.query(eq("SELECT ItemNo,PartNo,actual_consumption FROM items WHERE order_product_id=? AND stock_material=1 ORDER BY ItemNo"),
                 any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
             .thenReturn(List.<Object[]>of(new Object[]{1L,100L,n("3")}));
         when(db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,100L)).thenReturn(n("10"));
