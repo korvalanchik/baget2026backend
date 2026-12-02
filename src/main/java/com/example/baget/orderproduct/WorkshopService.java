@@ -39,17 +39,7 @@ public class WorkshopService {
             String note,String master,LocalDateTime acceptedAt,LocalDateTime completedAt,boolean confirmed,
             BigDecimal total,Long confirmedRevision,JsonNode confirmedCalculation,JsonNode configuration,
             List<ProductionService.Line> lines,List<Event> events,Map<String,Object> rework,
-            boolean materialSettled,List<MaterialSettlement> materialSettlements, boolean financialSettled,FinancialSettlement financialSettlement,List<FinancialSettlement> financialSettlements) {}
-    public record MaterialSettlement(long partNo,BigDecimal taken,BigDecimal used,BigDecimal returned,
-            BigDecimal scrapped,String note,String actor,LocalDateTime at) {}
-    public record MaterialSettlementLine(@Positive long partNo,
-            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal taken,
-            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal used,
-            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal returned,
-            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal scrapped,
-            @Size(max=1000) String note) {}
-    public record MaterialSettlementRequest(@Positive long expectedRevision,
-            @NotEmpty @Size(max=500) List<@NotNull @Valid MaterialSettlementLine> lines) {}
+            boolean productionStarted, boolean financialSettled,FinancialSettlement financialSettlement,List<FinancialSettlement> financialSettlements) {}
     public record FinancialSettlement(long id,Long sourceTransactionId,String sourceType,Long invoiceId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,Long refundCashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
     public record StopRequestView(long id,String initiator,String reasonType,String reasonCode,String note,String actor,
             LocalDateTime at,String status,List<Long> productIds) {}
@@ -79,7 +69,7 @@ public class WorkshopService {
                 rs.getObject("completed_at",LocalDateTime.class),rs.getBoolean("production_confirmed"),rs.getBigDecimal("actual_total"),
                 rs.getObject("confirmed_revision",Long.class),decode(rs.getString("confirmed_calculation")),decode(rs.getString("configuration")),
                 lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid),
-                materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid),financialSettled(pid),financialSettlement(pid),financialSettlements(pid));
+                productionStarted(pid),financialSettled(pid),financialSettlement(pid),financialSettlements(pid));
         },id);
         return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products,stopRequests(id));
     }
@@ -137,13 +127,8 @@ public class WorkshopService {
         if(!WorkshopRules.transition(p.state(),r.state())) throw conflict("Недопустимий перехід стану виробу");
         if(WorkshopRules.needsReason(p.state(),r.state()) && (r.note()==null || r.note().isBlank())) throw conflict("Вкажіть причину призупинення або відновлення");
         if(r.state()==State.IN_PROGRESS)commercial.requireReady(pid);
-        if(r.state()==State.STOPPED) {
-            var parts=db.queryForList("SELECT part_no FROM material_reservations WHERE order_product_id=? AND active=1",Long.class,pid);
-            reservations.lockParts(parts);
-            reservations.releaseProduct(pid,auth.getName());
-            for(long part:parts) reservations.refillPart(part,auth.getName());
-        }
-        db.update("UPDATE order_products SET production_state=? WHERE id=?",r.state().name(),pid);
+        if(r.state()==State.STOPPED) settleStoppedInventory(pid,p.productionStarted(),auth.getName());
+        db.update("UPDATE order_products SET production_state=?,production_started_at=CASE WHEN ?='IN_PROGRESS' THEN COALESCE(production_started_at,CURRENT_TIMESTAMP(6)) ELSE production_started_at END WHERE id=?",r.state().name(),r.state().name(),pid);
         if(r.state()==State.ACCEPTED) db.update("UPDATE order_products SET current_location='WORKSHOP',assigned_master=?,accepted_at=CURRENT_TIMESTAMP(6) WHERE id=?",auth.getName(),pid);
         // Stopping a product that never entered the workshop must not falsely record it as accepted by a master.
         if(p.state()!=State.WAITING || r.state()!=State.STOPPED)
@@ -209,10 +194,7 @@ public class WorkshopService {
         for(var product:targets) {
             if(product.rework()!=null && product.rework().get("active")!=null)
                 throw conflict("Спочатку завершіть або узгодьте відкрите доопрацювання виробу "+product.id());
-            var parts=db.queryForList("SELECT part_no FROM material_reservations WHERE order_product_id=? AND active=1",Long.class,product.id());
-            reservations.lockParts(parts);
-            reservations.releaseProduct(product.id(),auth.getName());
-            for(long part:parts) reservations.refillPart(part,auth.getName());
+            settleStoppedInventory(product.id(),product.productionStarted(),auth.getName());
             db.update("UPDATE order_products SET production_state='STOPPED' WHERE id=?",product.id());
             audit(id,product.id(),"STATE_STOPPED",request.note().trim(),auth);
         }
@@ -220,65 +202,43 @@ public class WorkshopService {
         aggregate(id);
         return view(id,auth);
     }
-    public View settleStoppedMaterials(long id,long pid,MaterialSettlementRequest request,Authentication auth) {
-        var p=locked(id,pid,request.expectedRevision(),auth);
-        if(p.state()!=State.STOPPED) throw conflict("Матеріали можна врегулювати лише після припинення виробу");
-        if(p.materialSettled()) throw conflict("Матеріали цього виробу вже врегульовано");
-        var expectedParts=new TreeSet<Long>();
-        for(var line:p.lines()) if(line.material()) expectedParts.add(line.partNo());
-        var submitted=new TreeMap<Long,MaterialSettlementLine>();
-        for(var line:request.lines()) {
-            if(submitted.put(line.partNo(),line)!=null) throw conflict("Матеріал повторено у формі врегулювання");
-            WorkshopMaterialSettlementMath.validate(line.taken(),line.used(),line.returned(),line.scrapped());
-        }
-        if(!submitted.keySet().equals(expectedParts))
-            throw conflict("Потрібно вказати фактичні кількості для кожного матеріалу виробу");
-        reservations.lockParts(expectedParts);
-        for(long part:expectedParts) {
-            var line=submitted.get(part);
-            var stock=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
-            var other=db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,part,pid);
-            var debit=WorkshopMaterialSettlementMath.stockDebit(line.used(),line.scrapped());
-            if(!ProductionRules.canConsume(stock,other,line.taken()))
-                throw conflict("Фактично взята кількість матеріалу "+part+" перевищує доступний фізичний залишок");
-            if(!ProductionRules.canConsume(stock,other,debit))
-                throw conflict("Недостатньо вільного залишку матеріалу "+part+" для списання використаного та непридатного");
-        }
-        for(long part:expectedParts) {
-            var line=submitted.get(part);
-            var debit=WorkshopMaterialSettlementMath.stockDebit(line.used(),line.scrapped());
-            long itemNo=p.lines().stream().filter(l->l.material() && l.partNo()==part).mapToLong(ProductionService.Line::itemNo).min().orElseThrow();
-            if(debit.signum()>0) {
-                var before=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
-                var after=before.subtract(debit);
-                db.update("UPDATE parts SET OnHand=? WHERE PartNo=?",after,part);
-                db.update("INSERT INTO inventory_movements(order_no,item_no,part_no,quantity_delta,stock_before,stock_after,actor) VALUES(?,?,?,?,?,?,?)",
-                    id,itemNo,part,debit.negate(),before,after,auth.getName());
-                ConsumptionCost.capture(db,id,itemNo);
+    private boolean productionStarted(long productId) {
+        return Boolean.TRUE.equals(db.queryForObject("SELECT production_started_at IS NOT NULL FROM order_products WHERE id=?",Boolean.class,productId));
+    }
+    /** Treat reserved materials as consumed if work started; otherwise release reservations. */
+    private void settleStoppedInventory(long productId,boolean started,String actor) {
+        var rows=db.query("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id",
+                (rs,n)->new Object[]{rs.getLong(1),rs.getBigDecimal(2)},productId);
+        var parts=rows.stream().map(r->(Long)r[0]).distinct().toList();
+        reservations.lockParts(parts);
+        if(started) {
+            var totals=new TreeMap<Long,BigDecimal>();
+            for(var row:rows) totals.merge((Long)row[0],(BigDecimal)row[1],BigDecimal::add);
+            long orderNo=db.queryForObject("SELECT order_no FROM order_products WHERE id=?",Long.class,productId);
+            for(var entry:totals.entrySet()) {
+                BigDecimal quantity=entry.getValue(); if(quantity.signum()<=0) continue;
+                long part=entry.getKey();
+                BigDecimal stock=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
+                BigDecimal other=db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,part,productId);
+                if(!ProductionRules.canConsume(stock,other,quantity)) throw conflict("Недостатньо вільного залишку матеріалу "+part+" для фіксації матеріалів виробу");
             }
-            // Reconcile item-level actual consumption with the final aggregate for this material.
-            // One row carries the aggregate when the same stock part is used by several item lines.
-            db.update("UPDATE items SET actual_consumption=0 WHERE OrderNo=? AND order_product_id=? AND PartNo=?",id,pid,part);
-            db.update("UPDATE items SET actual_consumption=? WHERE OrderNo=? AND order_product_id=? AND ItemNo=?",debit,id,pid,itemNo);
-            db.update("INSERT INTO product_stop_material_settlements(product_id,part_no,taken,used,returned,scrapped,note,actor) VALUES(?,?,?,?,?,?,?,?)",
-                pid,part,line.taken(),line.used(),line.returned(),line.scrapped(),line.note()==null?"":line.note().trim(),auth.getName());
+            for(var entry:totals.entrySet()) {
+                BigDecimal quantity=entry.getValue(); if(quantity.signum()<=0) continue;
+                long part=entry.getKey();
+                Long itemNo=db.queryForObject("SELECT MIN(ItemNo) FROM items WHERE order_product_id=? AND PartNo=? AND stock_material=1",Long.class,productId,part);
+                if(itemNo==null) throw conflict("Не знайдено складську позицію для матеріалу "+part);
+                BigDecimal before=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
+                BigDecimal after=before.subtract(quantity);
+                db.update("UPDATE parts SET OnHand=? WHERE PartNo=?",after,part);
+                db.update("INSERT INTO inventory_movements(order_no,item_no,part_no,quantity_delta,stock_before,stock_after,actor) VALUES(?,?,?,?,?,?,?)",orderNo,itemNo,part,quantity.negate(),before,after,actor);
+                db.update("UPDATE items SET actual_consumption=0 WHERE order_product_id=? AND PartNo=?",productId,part);
+                db.update("UPDATE items SET actual_consumption=? WHERE order_product_id=? AND ItemNo=?",quantity,productId,itemNo);
+                ConsumptionCost.capture(db,orderNo,itemNo);
+            }
         }
-        audit(id,pid,"MATERIAL_SETTLEMENT","Зафіксовано фактичне використання, повернення та списання матеріалів",auth);
-        for(long part:expectedParts) reservations.refillPart(part,auth.getName());
-        aggregate(id);
-        return view(id,auth);
+        reservations.releaseProduct(productId,actor);
+        for(long part:parts) reservations.refillPart(part,actor);
     }
-    private boolean materialSettled(long pid,List<ProductionService.Line> lines) {
-        var parts=lines.stream().filter(ProductionService.Line::material).map(ProductionService.Line::partNo).distinct().toList();
-        if(parts.isEmpty()) return true;
-        return db.queryForObject("SELECT COUNT(DISTINCT part_no) FROM product_stop_material_settlements WHERE product_id=?",Long.class,pid)==parts.size();
-    }
-    private List<MaterialSettlement> materialSettlements(long pid) {
-        return db.query("SELECT part_no,taken,used,returned,scrapped,note,actor,created_at FROM product_stop_material_settlements WHERE product_id=? ORDER BY part_no",
-            (rs,n)->new MaterialSettlement(rs.getLong(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getBigDecimal(4),
-                rs.getBigDecimal(5),rs.getString(6),rs.getString(7),rs.getObject(8,LocalDateTime.class)),pid);
-    }
-
     private boolean financeOperator(Authentication auth) {
         if(auth==null || !auth.isAuthenticated()) return false;
         return users.findByUsername(auth.getName()).map(u->u.getRoles().stream()
@@ -403,8 +363,6 @@ public class WorkshopService {
         var order=db.queryForMap("SELECT CustNo AS customerId FROM orders WHERE OrderNo=?",orderNo);
         var product=db.queryForMap("SELECT production_state FROM order_products WHERE id=? AND order_no=? AND active=1",productId,orderNo);
         if(!"STOPPED".equals(product.get("production_state")))throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
-        var lines=production.view(orderNo,auth).lines().stream().filter(l->l.productId()==productId&&l.material()).toList();
-        if(!materialSettled(productId,lines))throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
         if(financialSettled(productId))throw conflict("Фінансове врегулювання цього виробу вже завершено");
         long customerId=((Number)order.get("customerId")).longValue();
         BigDecimal available=availableAdvance(customerId),retained=retainedAdvance(orderNo,productId);
@@ -458,7 +416,6 @@ public class WorkshopService {
         if(v.revision()!=request.expectedRevision())throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
         var p=v.products().stream().filter(item->item.id()==productId).findFirst().orElseThrow(()->conflict("Виріб не належить цьому замовленню"));
         if(p.state()!=State.STOPPED)throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
-        if(!p.materialSettled())throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
         if(p.financialSettled())throw conflict("Фінансове врегулювання цього виробу вже завершено");
         long customerId=db.queryForObject("SELECT CustNo FROM orders WHERE OrderNo=?",Long.class,orderNo);
         db.queryForObject("SELECT CustNo FROM customer WHERE CustNo=? FOR UPDATE",Long.class,customerId);
