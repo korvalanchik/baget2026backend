@@ -404,7 +404,7 @@ public class WorkshopService {
             }
             long requestId=((Number)row.get("id")).longValue();
             row.put("productIds",db.queryForList("SELECT product_id FROM workshop_stop_request_products WHERE request_id=? ORDER BY product_id",Long.class,requestId));
-            row.put("products",db.queryForList("SELECT p.id,p.client_product_id,p.production_state,COALESCE(ms.material_done,0) AS materialSettled,COALESCE(fs.financial_done,0) AS financialSettled FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id LEFT JOIN (SELECT product_id,1 AS material_done FROM product_stop_material_settlements GROUP BY product_id) ms ON ms.product_id=p.id LEFT JOIN (SELECT product_id,CASE WHEN COUNT(*)>0 AND MIN(CASE WHEN decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT') OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')) THEN 1 ELSE 0 END)=1 THEN 1 ELSE 0 END AS financial_done FROM product_stop_financial_settlements GROUP BY product_id) fs ON fs.product_id=p.id WHERE rp.request_id=? ORDER BY p.id",requestId));
+            row.put("products",db.queryForList("SELECT p.id,p.client_product_id,p.production_state,(p.production_started_at IS NOT NULL) AS productionStarted,COALESCE(fs.financial_done,0) AS financialSettled FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id LEFT JOIN (SELECT product_id,CASE WHEN COUNT(*)>0 AND MIN(CASE WHEN decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT') OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')) THEN 1 ELSE 0 END)=1 THEN 1 ELSE 0 END AS financial_done FROM product_stop_financial_settlements GROUP BY product_id) fs ON fs.product_id=p.id WHERE rp.request_id=? ORDER BY p.id",requestId));
             visible.add(row);
         }
         return visible;
@@ -616,10 +616,7 @@ public class WorkshopService {
                    SELECT 1 FROM workshop_stop_request_products rp
                    JOIN order_products p ON p.id=rp.product_id
                     WHERE rp.request_id=r.id AND (
-                        EXISTS(SELECT 1 FROM items i WHERE i.order_product_id=p.id AND i.stock_material=1
-                               AND NOT EXISTS(SELECT 1 FROM product_stop_material_settlements ms
-                                               WHERE ms.product_id=p.id AND ms.part_no=i.PartNo))
-                        OR NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id)
+                        NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id)
                         OR EXISTS(SELECT 1 FROM product_stop_financial_settlements fs
                                    WHERE fs.product_id=p.id AND NOT (
                                        fs.decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT')
