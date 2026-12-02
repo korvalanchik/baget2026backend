@@ -332,6 +332,7 @@ public class WorkshopService {
             if(row.get("originalPrroStatus")==null)row.put("originalPrroStatus","NOT_PREPARED");
             row.put("documentLabel","ADVANCE".equals(type)?"Аванс клієнта":"Оплата рахунку №"+row.get("invoiceNo"));
         }
+        rows.removeIf(row -> ((BigDecimal)row.get("maxSettlementAmount")).signum()<=0);
         return rows;
     }
     public Map<String,Object> stopFinanceOptions(long orderNo,long productId,Authentication auth) {
