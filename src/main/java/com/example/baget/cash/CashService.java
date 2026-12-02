@@ -50,6 +50,22 @@ public class CashService {
  }
  public record Receive(@NotBlank String requestKey,@Positive long transferId,@NotNull @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Size(max=1000) String note){}
  public Object receive(Receive r,Authentication a){var u=user(a);if(!editor(u))throw denied();serialize();var rows=db.queryForList("SELECT * FROM cash_transfers WHERE id=? FOR UPDATE",r.transferId());if(rows.isEmpty())throw bad("Передачу не знайдено");var transfer=rows.get(0);var dest=account(num(transfer,"destination_id"));view(u,dest);var prior=prior("RECEIVE",r.requestKey(),r,u);if(prior!=null)return prior;if(!"SENT".equals(transfer.get("state")))throw bad("Передачу вже прийнято");if(u.getUsername().equals(transfer.get("sent_by")))throw bad("Передачу має підтвердити інший бухгалтер або адміністратор");if(r.amount()==null||r.amount().signum()<0||r.amount().stripTrailingZeros().scale()>2)throw bad("Некоректна фактична сума");if(r.amount().compareTo(decimal(transfer,"amount"))!=0){db.update("INSERT INTO cash_transfer_notes(transfer_id,observed_amount,note,actor) VALUES(?,?,?,?)",r.transferId(),r.amount(),r.note(),u.getUsername());return remember("RECEIVE",r.requestKey(),r,Map.of("state","SENT","message","Розбіжність записано. Передача залишається в дорозі до з'ясування"),u);}ready(dest);var transit=account(num(transfer,"transit_id"));enough(num(transit,"id"),r.amount());post(transit,"OUT","CASH_TRANSFER",r.amount(),u,r.transferId(),null,r.note());post(dest,"IN","CASH_TRANSFER",r.amount(),u,r.transferId(),null,r.note());db.update("UPDATE cash_transfers SET state='RECEIVED',received_by=?,received_at=CURRENT_TIMESTAMP(6),received_note=? WHERE id=?",u.getUsername(),r.note(),r.transferId());return remember("RECEIVE",r.requestKey(),r,Map.of("saved",true),u);}
+ /** Posts a customer refund from the selected initialized cash/bank account.
+  * Must run inside the same transaction that creates the negative customer transaction.
+  */
+ @Transactional(propagation=Propagation.MANDATORY)
+ public long refundCustomer(long accountId,BigDecimal amount,long customerId,long transactionId,long orderNo,String reference,String note,Authentication authentication){
+  return refundCustomer(accountId,amount,customerId,transactionId,orderNo,reference,note,authentication,null);
+ }
+ @Transactional(propagation=Propagation.MANDATORY)
+ public long refundCustomer(long accountId,BigDecimal amount,long customerId,long transactionId,long orderNo,String reference,String note,Authentication authentication,Long invoiceId){
+  var u=user(authentication);if(!editor(u))throw denied();serialize();var acc=account(accountId);ready(acc);
+  if(!Set.of("BRANCH_CASH","CENTRAL_CASH","BANK").contains(acc.get("kind")))throw denied();
+  positive(amount);enough(accountId,amount);
+  db.update("INSERT INTO ledger_entries(branch_id,direction,category,amount,created_at,created_by,cash_account_id,customer_id,customer_tx_id,payer_id,order_id,invoice_id,reference,note) VALUES(?,'OUT','CUSTOMER_REFUND',?,CURRENT_TIMESTAMP(6),?,?,?,?,?,?,?,?,?)",
+    acc.get("branch_no"),amount,u.getId(),accountId,customerId,transactionId,customerId,orderNo,invoiceId,reference,note);
+  return db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+ }
  /** Called in the same payment transaction before posting any ledger entries. */
  @Transactional(propagation=Propagation.MANDATORY)
  public long paymentAccount(User u,long branch,Long requested){return paymentAccount(u,branch,requested,null);}
@@ -88,6 +104,12 @@ public class CashService {
    return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND a.kind IN ('BANK','CENTRAL_CASH') ORDER BY a.kind,a.name");
   }
   return paymentOptions(branch,a);
+ }
+ /** Accounts eligible for customer refunds. Cash refunds stay cash; non-cash refunds stay on a bank account. */
+ public Object refundAccountOptions(Authentication a,boolean cashRefund){
+  var u=user(a);if(!editor(u))throw denied();
+  var rows=db.queryForList("SELECT id,name,kind,branch_no FROM cash_accounts WHERE initialized=1 AND kind IN ("+(cashRefund?"'BRANCH_CASH','CENTRAL_CASH'":"'BANK'")+") ORDER BY kind,name");
+  return rows.stream().map(acc->Map.of("id",acc.get("id"),"name",acc.get("name"),"kind",acc.get("kind"))).toList();
  }
  public Object paymentOptions(long branch,Authentication a){var u=user(a);own(branch);boolean crossBranch=!role(u,"ROLE_ADMIN")&&!u.getAllowedBranches().stream().anyMatch(b->b.getBranchNo()==branch);if(crossBranch&&!role(u,"ROLE_ACCOUNTANT"))throw denied();if(crossBranch)return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND a.kind='BANK' ORDER BY a.name");branch(u,branch);return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND (a.kind='BANK' OR (a.kind='BRANCH_CASH' AND a.branch_no=?)"+(editor(u)?" OR a.kind='CENTRAL_CASH'":"")+") ORDER BY a.kind,a.name",branch);}
  public Object overview(Authentication a){return overview(a,null);}
