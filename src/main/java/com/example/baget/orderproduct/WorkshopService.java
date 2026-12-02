@@ -39,7 +39,7 @@ public class WorkshopService {
             String note,String master,LocalDateTime acceptedAt,LocalDateTime completedAt,boolean confirmed,
             BigDecimal total,Long confirmedRevision,JsonNode confirmedCalculation,JsonNode configuration,
             List<ProductionService.Line> lines,List<Event> events,Map<String,Object> rework,
-            boolean materialSettled,List<MaterialSettlement> materialSettlements, boolean financialSettled,FinancialSettlement financialSettlement) {}
+            boolean materialSettled,List<MaterialSettlement> materialSettlements, boolean financialSettled,FinancialSettlement financialSettlement,List<FinancialSettlement> financialSettlements) {}
     public record MaterialSettlement(long partNo,BigDecimal taken,BigDecimal used,BigDecimal returned,
             BigDecimal scrapped,String note,String actor,LocalDateTime at) {}
     public record MaterialSettlementLine(@Positive long partNo,
@@ -50,7 +50,7 @@ public class WorkshopService {
             @Size(max=1000) String note) {}
     public record MaterialSettlementRequest(@Positive long expectedRevision,
             @NotEmpty @Size(max=500) List<@NotNull @Valid MaterialSettlementLine> lines) {}
-    public record FinancialSettlement(Long sourceTransactionId,String sourceType,Long invoiceId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,Long refundCashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
+    public record FinancialSettlement(long id,Long sourceTransactionId,String sourceType,Long invoiceId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,Long refundCashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
     public record StopRequestView(long id,String initiator,String reasonType,String reasonCode,String note,String actor,
             LocalDateTime at,String status,List<Long> productIds) {}
     public record View(long orderNo,long revision,int status,boolean canEdit,boolean canSettleFinance,
@@ -79,7 +79,7 @@ public class WorkshopService {
                 rs.getObject("completed_at",LocalDateTime.class),rs.getBoolean("production_confirmed"),rs.getBigDecimal("actual_total"),
                 rs.getObject("confirmed_revision",Long.class),decode(rs.getString("confirmed_calculation")),decode(rs.getString("configuration")),
                 lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid),
-                materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid),financialSettled(pid),financialSettlement(pid));
+                materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid),financialSettled(pid),financialSettlement(pid),financialSettlements(pid));
         },id);
         return new View(id,order.revision(),order.statusOrder(),foreman(auth),financeOperator(auth),products,stopRequests(id));
     }
@@ -571,12 +571,16 @@ public class WorkshopService {
             """,Long.class,productId);
         return total!=null&&total>0&&pending!=null&&pending==0;
     }
+    private List<FinancialSettlement> financialSettlements(long productId) {
+        return db.query("SELECT id,source_transaction_id,source_type,invoice_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,refund_cash_account_id,requires_prro,prro_status,actor,created_at FROM product_stop_financial_settlements WHERE product_id=? ORDER BY id",
+            (rs,n)->new FinancialSettlement(rs.getLong(1),rs.getObject(2)==null?null:rs.getLong(2),rs.getString(3),
+                rs.getObject(4)==null?null:rs.getLong(4),rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getString(8),
+                rs.getObject(9)==null?null:rs.getLong(9),rs.getObject(10)==null?null:rs.getLong(10),
+                rs.getObject(11)==null?null:rs.getLong(11),rs.getBoolean(12),rs.getString(13),rs.getString(14),
+                rs.getObject(15,LocalDateTime.class)),productId);
+    }
     private FinancialSettlement financialSettlement(long productId) {
-        var rows=db.query("SELECT source_transaction_id,source_type,invoice_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,refund_cash_account_id,requires_prro,prro_status,actor,created_at FROM product_stop_financial_settlements WHERE product_id=? ORDER BY id",
-            (rs,n)->new FinancialSettlement(rs.getObject(1)==null?null:rs.getLong(1),rs.getString(2),rs.getObject(3)==null?null:rs.getLong(3),
-                rs.getString(4),rs.getBigDecimal(5),rs.getString(6),rs.getString(7),rs.getObject(8)==null?null:rs.getLong(8),
-                rs.getObject(9)==null?null:rs.getLong(9),rs.getObject(10)==null?null:rs.getLong(10),rs.getBoolean(11),rs.getString(12),
-                rs.getString(13),rs.getObject(14,LocalDateTime.class)),productId);
+        var rows=financialSettlements(productId);
         return rows.isEmpty()?null:rows.get(0);
     }
     public void markRefundPrroStatus(long refundTransactionId,String status) {
