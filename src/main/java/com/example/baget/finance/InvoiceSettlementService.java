@@ -69,7 +69,7 @@ public class InvoiceSettlementService {
         BigDecimal allocationAmount = Optional.ofNullable(request.allocationAmount()).orElse(BigDecimal.ZERO);
 
         if (allocationAmount.compareTo(BigDecimal.ZERO) > 0) {
-            result.add(advanceAllocationService.allocateAdvance(ctx, allocationAmount, request.note()));
+            result.addAll(advanceAllocationService.allocateAdvance(ctx, allocationAmount, request.note()));
         }
 
         BigDecimal paymentAmount = Optional.ofNullable(request.amount()).orElse(BigDecimal.ZERO);
