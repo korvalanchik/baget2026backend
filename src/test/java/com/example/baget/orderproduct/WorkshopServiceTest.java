@@ -27,7 +27,7 @@ class WorkshopServiceTest {
         return new WorkshopService.Product(10,"art-1",IN_PROGRESS,2,n("300"),n("400"),"Обмір","master",null,null,
             confirmed,null,null,null,new ObjectMapper().createObjectNode(),List.of(line),List.of(),Map.of(),false,List.of(),false,null);
     }
-    void setView(boolean confirmed) { doReturn(new WorkshopService.View(1,7,2,true,false,List.of(product(confirmed)))).when(service).view(1,auth); }
+    void setView(boolean confirmed) { doReturn(new WorkshopService.View(1,7,2,true,false,List.of(product(confirmed)),List.of())).when(service).view(1,auth); }
     @BeforeEach void setup() {
         db=mock(JdbcTemplate.class); reservations=mock(InventoryReservations.class); users=mock(UsersRepository.class);
         var user=new User(); var role=new Role(); role.setName("ROLE_FOREMAN"); user.setRoles(List.of(role));
