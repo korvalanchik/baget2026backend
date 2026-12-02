@@ -36,7 +36,18 @@ public class WorkshopService {
     public record Product(long id,String name,State state,long revision,BigDecimal widthMm,BigDecimal heightMm,
             String note,String master,LocalDateTime acceptedAt,LocalDateTime completedAt,boolean confirmed,
             BigDecimal total,Long confirmedRevision,JsonNode confirmedCalculation,JsonNode configuration,
-            List<ProductionService.Line> lines,List<Event> events,Map<String,Object> rework) {}
+            List<ProductionService.Line> lines,List<Event> events,Map<String,Object> rework,
+            boolean materialSettled,List<MaterialSettlement> materialSettlements) {}
+    public record MaterialSettlement(long partNo,BigDecimal taken,BigDecimal used,BigDecimal returned,
+            BigDecimal scrapped,String note,String actor,LocalDateTime at) {}
+    public record MaterialSettlementLine(@Positive long partNo,
+            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal taken,
+            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal used,
+            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal returned,
+            @NotNull @DecimalMin("0") @DecimalMax("999999999") @Digits(integer=9,fraction=6) BigDecimal scrapped,
+            @Size(max=1000) String note) {}
+    public record MaterialSettlementRequest(@Positive long expectedRevision,
+            @NotEmpty @Size(max=500) List<@NotNull @Valid MaterialSettlementLine> lines) {}
     public record View(long orderNo,long revision,int status,boolean canEdit,List<Product> products) {}
     public record Correction(@Positive long expectedRevision,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal widthMm,
@@ -59,7 +70,8 @@ public class WorkshopService {
                 rs.getString("workshop_note"),rs.getString("assigned_master"),rs.getObject("accepted_at",LocalDateTime.class),
                 rs.getObject("completed_at",LocalDateTime.class),rs.getBoolean("production_confirmed"),rs.getBigDecimal("actual_total"),
                 rs.getObject("confirmed_revision",Long.class),decode(rs.getString("confirmed_calculation")),decode(rs.getString("configuration")),
-                lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid));
+                lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid),
+                materialSettled(pid,lines.stream().filter(l->l.productId()==pid).toList()),materialSettlements(pid));
         },id);
         return new View(id,order.revision(),order.statusOrder(),foreman(auth),products);
     }
@@ -89,6 +101,12 @@ public class WorkshopService {
         if(!WorkshopRules.transition(p.state(),r.state())) throw conflict("Недопустимий перехід стану виробу");
         if(WorkshopRules.needsReason(p.state(),r.state()) && (r.note()==null || r.note().isBlank())) throw conflict("Вкажіть причину призупинення або відновлення");
         if(r.state()==State.IN_PROGRESS)commercial.requireReady(pid);
+        if(r.state()==State.STOPPED) {
+            var parts=db.queryForList("SELECT part_no FROM material_reservations WHERE order_product_id=? AND active=1",Long.class,pid);
+            reservations.lockParts(parts);
+            reservations.releaseProduct(pid,auth.getName());
+            for(long part:parts) reservations.refillPart(part,auth.getName());
+        }
         db.update("UPDATE order_products SET production_state=? WHERE id=?",r.state().name(),pid);
         if(r.state()==State.ACCEPTED) db.update("UPDATE order_products SET current_location='WORKSHOP',assigned_master=?,accepted_at=CURRENT_TIMESTAMP(6) WHERE id=?",auth.getName(),pid);
         // Imported in-progress orders retain their previous state; first new action records the responsible master.
@@ -125,6 +143,57 @@ public class WorkshopService {
         audit(id,pid,"CORRECTION",r.note(),auth);
         aggregate(id);
         return view(id,auth);
+    }
+    public View settleStoppedMaterials(long id,long pid,MaterialSettlementRequest request,Authentication auth) {
+        var p=locked(id,pid,request.expectedRevision(),auth);
+        if(p.state()!=State.STOPPED) throw conflict("Матеріали можна врегулювати лише після припинення виробу");
+        if(p.materialSettled()) throw conflict("Матеріали цього виробу вже врегульовано");
+        var expectedParts=new TreeSet<Long>();
+        for(var line:p.lines()) if(line.material()) expectedParts.add(line.partNo());
+        var submitted=new TreeMap<Long,MaterialSettlementLine>();
+        for(var line:request.lines()) {
+            if(submitted.put(line.partNo(),line)!=null) throw conflict("Матеріал повторено у формі врегулювання");
+            WorkshopMaterialSettlementMath.validate(line.taken(),line.used(),line.returned(),line.scrapped());
+        }
+        if(!submitted.keySet().equals(expectedParts))
+            throw conflict("Потрібно вказати фактичні кількості для кожного матеріалу виробу");
+        reservations.lockParts(expectedParts);
+        for(long part:expectedParts) {
+            var line=submitted.get(part);
+            var stock=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
+            var other=db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,part,pid);
+            var debit=WorkshopMaterialSettlementMath.stockDebit(line.used(),line.scrapped());
+            if(!ProductionRules.canConsume(stock,other,debit))
+                throw conflict("Недостатньо вільного залишку матеріалу "+part+" для списання використаного та непридатного");
+        }
+        for(long part:expectedParts) {
+            var line=submitted.get(part);
+            var debit=WorkshopMaterialSettlementMath.stockDebit(line.used(),line.scrapped());
+            if(debit.signum()>0) {
+                var before=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
+                var after=before.subtract(debit);
+                long itemNo=p.lines().stream().filter(l->l.material() && l.partNo()==part).mapToLong(ProductionService.Line::itemNo).min().orElseThrow();
+                db.update("UPDATE parts SET OnHand=? WHERE PartNo=?",after,part);
+                db.update("INSERT INTO inventory_movements(order_no,item_no,part_no,quantity_delta,stock_before,stock_after,actor) VALUES(?,?,?,?,?,?,?)",
+                    id,itemNo,part,debit.negate(),before,after,auth.getName());
+            }
+            db.update("INSERT INTO product_stop_material_settlements(product_id,part_no,taken,used,returned,scrapped,note,actor) VALUES(?,?,?,?,?,?,?,?)",
+                pid,part,line.taken(),line.used(),line.returned(),line.scrapped(),line.note()==null?"":line.note().trim(),auth.getName());
+        }
+        audit(id,pid,"MATERIAL_SETTLEMENT","Зафіксовано фактичне використання, повернення та списання матеріалів",auth);
+        for(long part:expectedParts) reservations.refillPart(part,auth.getName());
+        aggregate(id);
+        return view(id,auth);
+    }
+    private boolean materialSettled(long pid,List<ProductionService.Line> lines) {
+        var parts=lines.stream().filter(ProductionService.Line::material).map(ProductionService.Line::partNo).distinct().toList();
+        if(parts.isEmpty()) return true;
+        return db.queryForObject("SELECT COUNT(DISTINCT part_no) FROM product_stop_material_settlements WHERE product_id=?",Long.class,pid)==parts.size();
+    }
+    private List<MaterialSettlement> materialSettlements(long pid) {
+        return db.query("SELECT part_no,taken,used,returned,scrapped,note,actor,created_at FROM product_stop_material_settlements WHERE product_id=? ORDER BY part_no",
+            (rs,n)->new MaterialSettlement(rs.getLong(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getBigDecimal(4),
+                rs.getBigDecimal(5),rs.getString(6),rs.getString(7),rs.getObject(8,LocalDateTime.class)),pid);
     }
     public View complete(long id,long pid,long revision,Authentication auth) {
         var p=locked(id,pid,revision,auth);
