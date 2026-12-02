@@ -110,8 +110,9 @@ public class WorkshopService {
         }
         db.update("UPDATE order_products SET production_state=? WHERE id=?",r.state().name(),pid);
         if(r.state()==State.ACCEPTED) db.update("UPDATE order_products SET current_location='WORKSHOP',assigned_master=?,accepted_at=CURRENT_TIMESTAMP(6) WHERE id=?",auth.getName(),pid);
-        // Imported in-progress orders retain their previous state; first new action records the responsible master.
-        db.update("UPDATE order_products SET assigned_master=COALESCE(assigned_master,?),accepted_at=COALESCE(accepted_at,CURRENT_TIMESTAMP(6)) WHERE id=?",auth.getName(),pid);
+        // Stopping a product that never entered the workshop must not falsely record it as accepted by a master.
+        if(p.state()!=State.WAITING || r.state()!=State.STOPPED)
+            db.update("UPDATE order_products SET assigned_master=COALESCE(assigned_master,?),accepted_at=COALESCE(accepted_at,CURRENT_TIMESTAMP(6)) WHERE id=?",auth.getName(),pid);
         audit(id,pid,"STATE_"+r.state(),r.note(),auth);
         aggregate(id);
         return view(id,auth);
