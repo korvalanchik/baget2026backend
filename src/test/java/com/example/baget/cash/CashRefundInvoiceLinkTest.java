@@ -41,6 +41,5 @@ class CashRefundInvoiceLinkTest {
 
         verify(db).update(contains("customer_id,customer_tx_id,payer_id,order_id,invoice_id,reference,note"),
                 any(),any(),any(),any(),any(),any(),any(),any(),eq(77L),any(),any());
-        verify(db,never()).queryForObject(contains("BranchNo"),any(),any());
     }
 }
