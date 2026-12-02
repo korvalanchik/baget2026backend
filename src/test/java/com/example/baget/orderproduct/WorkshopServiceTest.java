@@ -89,10 +89,60 @@ class WorkshopServiceTest {
         verify(reservations).refillPart(100,"master");
         verify(db,never()).update(startsWith("UPDATE parts SET OnHand"),any(Object[].class));
         verify(db,never()).update(startsWith("INSERT INTO inventory_movements"),any(Object[].class));
+        verify(db).update("UPDATE order_products SET production_started_at=COALESCE(production_started_at,CURRENT_TIMESTAMP(6)) WHERE id=?",10L);
     }
     @Test void measurementsRequireOnlyTheSelectedProductsLines() {
         var wrong=new ProductionService.Actual(999,n("1"),null,null);
         assertThrows(PreviewException.class,()->service.save(1,10,new WorkshopService.Correction(7,n("300"),n("400"),"Переміряв",List.of(wrong)),auth));
         verifyNoInteractions(reservations);
     }
+    @Test void stoppingBeforeProductionOnlyReleasesReservations() {
+        when(db.queryForMap("SELECT COUNT(*) AS total,COUNT(actual_consumption) AS saved FROM items WHERE order_product_id=?",10L))
+            .thenReturn(Map.of("total",1L,"saved",0L));
+        when(db.query(eq("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id"),
+                any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
+            .thenReturn(List.<Object[]>of(new Object[]{100L,n("5")}));
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,"settleStoppedInventory",10L,false,"master");
+        verify(reservations).releaseProduct(10L,"master");
+        verify(db,never()).update(startsWith("UPDATE parts SET OnHand"),any(Object[].class));
+        verify(db,never()).update(startsWith("INSERT INTO inventory_movements"),any(Object[].class));
+    }
+
+    @Test void stoppingAfterSavedActualsPostsActualQuantityNotReservation() {
+        when(db.queryForMap("SELECT COUNT(*) AS total,COUNT(actual_consumption) AS saved FROM items WHERE order_product_id=?",10L))
+            .thenReturn(Map.of("total",1L,"saved",1L));
+        when(db.query(eq("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id"),
+                any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
+            .thenReturn(List.<Object[]>of(new Object[]{100L,n("5")}));
+        when(db.query(eq("SELECT ItemNo,PartNo,actual_consumption FROM items WHERE order_product_id=? AND stock_material=1 ORDER BY ItemNo"),
+                any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
+            .thenReturn(List.<Object[]>of(new Object[]{1L,100L,n("3")}));
+        when(db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,100L)).thenReturn(n("10"));
+        when(db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,100L,10L)).thenReturn(n("2"));
+        when(db.queryForObject("SELECT order_no FROM order_products WHERE id=?",Long.class,10L)).thenReturn(1L);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,"settleStoppedInventory",10L,true,"master");
+        verify(db).update("UPDATE parts SET OnHand=? WHERE PartNo=?",n("7"),100L);
+        verify(db).update("INSERT INTO inventory_movements(order_no,item_no,part_no,quantity_delta,stock_before,stock_after,actor) VALUES(?,?,?,?,?,?,?)",
+                1L,1L,100L,n("-3"),n("10"),n("7"),"master");
+        verify(db,never()).update(startsWith("UPDATE items SET actual_consumption"),any(Object[].class));
+        verify(reservations).releaseProduct(10L,"master");
+    }
+
+    @Test void stoppingAfterStartWithoutSavedActualsUsesReservedQuantity() {
+        when(db.queryForMap("SELECT COUNT(*) AS total,COUNT(actual_consumption) AS saved FROM items WHERE order_product_id=?",10L))
+            .thenReturn(Map.of("total",1L,"saved",0L));
+        when(db.query(eq("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id"),
+                any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
+            .thenReturn(List.<Object[]>of(new Object[]{100L,n("5")}));
+        when(db.query(eq("SELECT ItemNo,PartNo,actual_consumption FROM items WHERE order_product_id=? AND stock_material=1 ORDER BY ItemNo"),
+                any(org.springframework.jdbc.core.RowMapper.class),eq(10L)))
+            .thenReturn(List.<Object[]>of(new Object[]{1L,100L,null}));
+        when(db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,100L)).thenReturn(n("10"));
+        when(db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,100L,10L)).thenReturn(n("2"));
+        when(db.queryForObject("SELECT order_no FROM order_products WHERE id=?",Long.class,10L)).thenReturn(1L);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,"settleStoppedInventory",10L,true,"master");
+        verify(db).update("UPDATE items SET actual_consumption=? WHERE order_product_id=? AND ItemNo=?",n("5"),10L,1L);
+        verify(db).update("UPDATE parts SET OnHand=? WHERE PartNo=?",n("5"),100L);
+    }
+
 }

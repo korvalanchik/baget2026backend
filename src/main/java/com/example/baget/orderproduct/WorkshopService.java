@@ -153,6 +153,8 @@ public class WorkshopService {
             db.update("UPDATE items SET actual_consumption=?,actual_width_mm=?,actual_height_mm=?,actual_amount=? WHERE OrderNo=? AND ItemNo=? AND order_product_id=?",
                 a.quantity(),a.widthMm(),a.heightMm(),ProductionRules.amount(a.quantity(),line.price()),id,line.itemNo(),pid);
         }
+        // Saving actual workshop consumption is itself evidence that production has started.
+        db.update("UPDATE order_products SET production_started_at=COALESCE(production_started_at,CURRENT_TIMESTAMP(6)) WHERE id=?",pid);
         // Actual measurements replace the product's remaining demand, not physical stock.
         var demand=new TreeMap<Long,BigDecimal>();
         for(var line:p.lines())if(line.material())demand.merge(line.partNo(),submitted.get(line.itemNo()).quantity(),BigDecimal::add);
@@ -205,39 +207,61 @@ public class WorkshopService {
     private boolean productionStarted(long productId) {
         return Boolean.TRUE.equals(db.queryForObject("SELECT production_started_at IS NOT NULL FROM order_products WHERE id=?",Boolean.class,productId));
     }
-    /** Treat reserved materials as consumed if work started; otherwise release reservations. */
+    /** If work started, post saved actual consumption; if no actuals were saved, use the reserved quantity as the fallback. */
     private void settleStoppedInventory(long productId,boolean started,String actor) {
-        var rows=db.query("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id",
+        var reservationsRows=db.query("SELECT part_no,reserved FROM material_reservations WHERE order_product_id=? AND active=1 ORDER BY part_no,id",
                 (rs,n)->new Object[]{rs.getLong(1),rs.getBigDecimal(2)},productId);
-        var parts=rows.stream().map(r->(Long)r[0]).distinct().toList();
-        reservations.lockParts(parts);
+        var actualState=db.queryForMap("SELECT COUNT(*) AS total,COUNT(actual_consumption) AS saved FROM items WHERE order_product_id=?",productId);
+        long totalLines=((Number)actualState.get("total")).longValue();
+        long savedLines=((Number)actualState.get("saved")).longValue();
+        if(savedLines>0 && savedLines<totalLines) throw conflict("Фактичні витрати збережені не для всіх позицій. Оновіть картку виробу перед припиненням");
+        boolean actualsSaved=totalLines>0 && savedLines==totalLines;
+        var materialLines=db.query("SELECT ItemNo,PartNo,actual_consumption FROM items WHERE order_product_id=? AND stock_material=1 ORDER BY ItemNo",
+                (rs,n)->new Object[]{rs.getLong(1),rs.getLong(2),rs.getBigDecimal(3)},productId);
+        var consumptionByItem=new LinkedHashMap<Long,Object[]>();
+        if(started && actualsSaved) {
+            for(var line:materialLines) {
+                BigDecimal quantity=(BigDecimal)line[2];
+                if(quantity!=null && quantity.signum()>0) consumptionByItem.put((Long)line[0],new Object[]{(Long)line[1],quantity});
+            }
+        } else if(started) {
+            var reservedByPart=new TreeMap<Long,BigDecimal>();
+            for(var row:reservationsRows) reservedByPart.merge((Long)row[0],(BigDecimal)row[1],BigDecimal::add);
+            for(var entry:reservedByPart.entrySet()) {
+                if(entry.getValue().signum()<=0) continue;
+                var item=materialLines.stream().filter(line->((Long)line[1]).equals(entry.getKey())).findFirst().orElse(null);
+                if(item==null) throw conflict("Не знайдено складську позицію для матеріалу "+entry.getKey());
+                consumptionByItem.put((Long)item[0],new Object[]{entry.getKey(),entry.getValue()});
+            }
+        }
+        var totals=new TreeMap<Long,BigDecimal>();
+        for(var entry:consumptionByItem.entrySet()) totals.merge((Long)entry.getValue()[0],(BigDecimal)entry.getValue()[1],BigDecimal::add);
+        var partIds=new TreeSet<Long>();
+        reservationsRows.forEach(row->partIds.add((Long)row[0]));
+        partIds.addAll(totals.keySet());
+        reservations.lockParts(partIds);
         if(started) {
-            var totals=new TreeMap<Long,BigDecimal>();
-            for(var row:rows) totals.merge((Long)row[0],(BigDecimal)row[1],BigDecimal::add);
-            long orderNo=db.queryForObject("SELECT order_no FROM order_products WHERE id=?",Long.class,productId);
             for(var entry:totals.entrySet()) {
-                BigDecimal quantity=entry.getValue(); if(quantity.signum()<=0) continue;
-                long part=entry.getKey();
+                long part=entry.getKey(); BigDecimal quantity=entry.getValue();
                 BigDecimal stock=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
                 BigDecimal other=db.queryForObject("SELECT COALESCE(SUM(reserved),0) FROM material_reservations WHERE part_no=? AND active=1 AND order_product_id<>?",BigDecimal.class,part,productId);
-                if(!ProductionRules.canConsume(stock,other,quantity)) throw conflict("Недостатньо вільного залишку матеріалу "+part+" для фіксації матеріалів виробу");
+                if(!ProductionRules.canConsume(stock,other,quantity)) throw conflict("Недостатньо вільного залишку матеріалу "+part+" для фіксації фактичних витрат виробу");
             }
-            for(var entry:totals.entrySet()) {
-                BigDecimal quantity=entry.getValue(); if(quantity.signum()<=0) continue;
-                long part=entry.getKey();
-                Long itemNo=db.queryForObject("SELECT MIN(ItemNo) FROM items WHERE order_product_id=? AND PartNo=? AND stock_material=1",Long.class,productId,part);
-                if(itemNo==null) throw conflict("Не знайдено складську позицію для матеріалу "+part);
+            long orderNo=db.queryForObject("SELECT order_no FROM order_products WHERE id=?",Long.class,productId);
+            if(!actualsSaved) db.update("UPDATE items SET actual_consumption=0 WHERE order_product_id=? AND stock_material=1",productId);
+            for(var entry:consumptionByItem.entrySet()) {
+                long itemNo=entry.getKey(); long part=(Long)entry.getValue()[0]; BigDecimal quantity=(BigDecimal)entry.getValue()[1];
+                if(!actualsSaved) db.update("UPDATE items SET actual_consumption=? WHERE order_product_id=? AND ItemNo=?",quantity,productId,itemNo);
+                if(quantity.signum()<=0) continue;
                 BigDecimal before=db.queryForObject("SELECT CAST(OnHand AS DECIMAL(24,6)) FROM parts WHERE PartNo=? FOR UPDATE",BigDecimal.class,part);
                 BigDecimal after=before.subtract(quantity);
                 db.update("UPDATE parts SET OnHand=? WHERE PartNo=?",after,part);
                 db.update("INSERT INTO inventory_movements(order_no,item_no,part_no,quantity_delta,stock_before,stock_after,actor) VALUES(?,?,?,?,?,?,?)",orderNo,itemNo,part,quantity.negate(),before,after,actor);
-                db.update("UPDATE items SET actual_consumption=0 WHERE order_product_id=? AND PartNo=?",productId,part);
-                db.update("UPDATE items SET actual_consumption=? WHERE order_product_id=? AND ItemNo=?",quantity,productId,itemNo);
                 ConsumptionCost.capture(db,orderNo,itemNo);
             }
         }
         reservations.releaseProduct(productId,actor);
-        for(long part:parts) reservations.refillPart(part,actor);
+        for(long part:partIds) reservations.refillPart(part,actor);
     }
     private boolean financeOperator(Authentication auth) {
         if(auth==null || !auth.isAuthenticated()) return false;
