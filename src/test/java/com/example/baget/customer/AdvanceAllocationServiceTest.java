@@ -47,7 +47,7 @@ class AdvanceAllocationServiceTest {
             tx.setId(tx.getParentTransactionId()==101L?501L:502L);
             return tx;
         });
-        when(mapper.toDTO(any(CustomerTransaction.class))).thenReturn(new CustomerTransactionDTO());
+        when(mapper.toDTO(any(CustomerTransaction.class))).thenReturn(mock(CustomerTransactionDTO.class));
 
         var service=new AdvanceAllocationService(txRepository,finance,mock(InvoiceOrderRepository.class),
                 mock(OrdersRepository.class),mapper,ledger,db);
