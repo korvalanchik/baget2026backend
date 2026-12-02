@@ -37,7 +37,8 @@ class WorkshopServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(service,"commercial",mock(com.example.baget.commercial.CommercialService.class));
         when(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,1L)).thenReturn(List.of(1L));
         when(db.queryForObject("SELECT production_finalized FROM orders WHERE OrderNo=?",Boolean.class,1L)).thenReturn(false);
-        when(db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_state='STOPPED'",Long.class,1L)).thenReturn(0L);
+        when(db.queryForObject("SELECT COUNT(*) FROM order_products p WHERE p.order_no=? AND p.active=1 AND p.production_state='STOPPED' AND NOT EXISTS(SELECT 1 FROM product_stop_financial_settlements fs WHERE fs.product_id=p.id AND (fs.decision='KEEP_ADVANCE' OR (fs.decision='REFUND' AND (fs.requires_prro=0 OR fs.prro_status='FISCALIZED'))))",Long.class,1L)).thenReturn(0L);
+        when(db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",Long.class,1L)).thenReturn(0L);
         when(db.queryForObject("SELECT COUNT(*) FROM invoice_orders io WHERE io.order_no=? AND NOT EXISTS(SELECT 1 FROM invoice_products ip WHERE ip.invoice_id=io.invoice_id)",Long.class,1L)).thenReturn(0L);
         setView(false);
     }
