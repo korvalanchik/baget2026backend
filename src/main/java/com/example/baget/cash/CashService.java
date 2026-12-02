@@ -55,11 +55,15 @@ public class CashService {
   */
  @Transactional(propagation=Propagation.MANDATORY)
  public long refundCustomer(long accountId,BigDecimal amount,long customerId,long transactionId,long orderNo,String reference,String note,Authentication authentication){
+  return refundCustomer(accountId,amount,customerId,transactionId,orderNo,reference,note,authentication,null);
+ }
+ @Transactional(propagation=Propagation.MANDATORY)
+ public long refundCustomer(long accountId,BigDecimal amount,long customerId,long transactionId,long orderNo,String reference,String note,Authentication authentication,Long invoiceId){
   var u=user(authentication);serialize();var acc=account(accountId);view(u,acc);ready(acc);
   if(!Set.of("BRANCH_CASH","CENTRAL_CASH","BANK").contains(acc.get("kind")))throw denied();
   positive(amount);enough(accountId,amount);
-  db.update("INSERT INTO ledger_entries(branch_id,direction,category,amount,created_at,created_by,cash_account_id,customer_id,customer_tx_id,payer_id,order_id,reference,note) VALUES(?,'OUT','CUSTOMER_REFUND',?,CURRENT_TIMESTAMP(6),?,?,?,?,?,?,?,?)",
-    acc.get("branch_no"),amount,u.getId(),accountId,customerId,transactionId,customerId,orderNo,reference,note);
+  db.update("INSERT INTO ledger_entries(branch_id,direction,category,amount,created_at,created_by,cash_account_id,customer_id,customer_tx_id,payer_id,order_id,invoice_id,reference,note) VALUES(?,'OUT','CUSTOMER_REFUND',?,CURRENT_TIMESTAMP(6),?,?,?,?,?,?,?,?,?)",
+    acc.get("branch_no"),amount,u.getId(),accountId,customerId,transactionId,customerId,orderNo,invoiceId,reference,note);
   return db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
  }
  /** Called in the same payment transaction before posting any ledger entries. */

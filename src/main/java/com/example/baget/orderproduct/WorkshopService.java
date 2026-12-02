@@ -50,13 +50,13 @@ public class WorkshopService {
             @Size(max=1000) String note) {}
     public record MaterialSettlementRequest(@Positive long expectedRevision,
             @NotEmpty @Size(max=500) List<@NotNull @Valid MaterialSettlementLine> lines) {}
-    public record FinancialSettlement(long sourceTransactionId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,Long refundCashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
+    public record FinancialSettlement(Long sourceTransactionId,String sourceType,Long invoiceId,String decision,BigDecimal amount,String reasonCode,String note,Long refundTransactionId,Long cashAccountId,Long refundCashAccountId,boolean requiresPrro,String prroStatus,String actor,LocalDateTime at) {}
     public record StopRequestView(long id,String initiator,String reasonType,String reasonCode,String note,String actor,
             LocalDateTime at,String status,List<Long> productIds) {}
     public record View(long orderNo,long revision,int status,boolean canEdit,boolean canSettleFinance,
             List<Product> products,List<StopRequestView> stopRequests) {}
-    public enum FinancialDecision { KEEP_ADVANCE, REFUND }
-    public record StopFinancialRequest(@Positive long expectedRevision,@Positive long sourceTransactionId,@NotNull FinancialDecision decision,@NotNull @DecimalMin("0.01") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Pattern(regexp="COMPANY_FAULT|CLIENT_REQUEST|OTHER") String reasonCode,@jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER|BANK_TRANSFER") String paymentInstrument,@Positive Long refundCashAccountId,@Size(max=1000) String note) {}
+    public enum FinancialDecision { KEEP_ADVANCE, KEEP_PAYMENT, REFUND, NO_PAYMENT }
+    public record StopFinancialRequest(@Positive long expectedRevision,@Positive Long sourceTransactionId,@NotNull FinancialDecision decision,@NotNull @DecimalMin("0") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,@NotBlank @Pattern(regexp="COMPANY_FAULT|CLIENT_REQUEST|OTHER") String reasonCode,@jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER|BANK_TRANSFER") String paymentInstrument,@Positive Long refundCashAccountId,@Size(max=1000) String note) {}
     public record Correction(@Positive long expectedRevision,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal widthMm,
             @NotNull @Positive @DecimalMax("999999") @Digits(integer=6,fraction=3) BigDecimal heightMm,
@@ -296,20 +296,41 @@ public class WorkshopService {
         return db.queryForObject("SELECT COALESCE(SUM(fs.amount),0) FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE p.order_no=? AND p.id<>? AND fs.decision='KEEP_ADVANCE'",
                 BigDecimal.class,orderNo,excludeProductId);
     }
-    private List<Map<String,Object>> advanceSources(long customerId,BigDecimal availableForSettlement) {
-        var rows=db.queryForList("SELECT ct.id AS sourceTransactionId,ct.amount AS originalAmount,ct.created_at AS createdAt,le.cash_account_id AS cashAccountId,a.name AS accountName,a.kind AS accountKind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS paymentInstrument,po.status AS originalPrroStatus,po.fiscal_document_id AS originalFiscalDocumentId,COALESCE((SELECT SUM(-r.amount) FROM customer_transactions r WHERE r.parent_transaction_id=ct.id AND r.type='REFUND' AND r.active=1),0) AS refundedAmount FROM customer_transactions ct JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN' AND le.category='CUSTOMER_ADVANCE' AND le.cash_account_id IS NOT NULL JOIN cash_accounts a ON a.id=le.cash_account_id LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type','ADVANCE')) LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key LEFT JOIN prro_operations po ON po.id=pl.operation_id WHERE ct.customer_id=? AND ct.type='ADVANCE' AND ct.active=1 AND ct.amount>0 ORDER BY ct.created_at DESC,ct.id DESC",customerId);
+    private List<Map<String,Object>> advanceSources(long customerId,long orderNo,long productId,BigDecimal availableForSettlement) {
+        var rows=db.queryForList("""
+            SELECT ct.id AS sourceTransactionId,ct.type AS sourceType,ct.invoice_id AS invoiceId,
+                   ct.amount AS originalAmount,ct.created_at AS createdAt,le.cash_account_id AS cashAccountId,
+                   a.name AS accountName,a.kind AS accountKind,
+                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS paymentInstrument,
+                   po.status AS originalPrroStatus,po.fiscal_document_id AS originalFiscalDocumentId,
+                   COALESCE((SELECT SUM(-r.amount) FROM customer_transactions r WHERE r.parent_transaction_id=ct.id AND r.type='REFUND' AND r.active=1),0) AS refundedAmount,
+                   i.invoice_no AS invoiceNo
+              FROM customer_transactions ct
+              JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN'
+                   AND le.category=CASE WHEN ct.type='ADVANCE' THEN 'CUSTOMER_ADVANCE' ELSE 'PAYMENT_RECEIVED' END
+                   AND le.cash_account_id IS NOT NULL
+              JOIN cash_accounts a ON a.id=le.cash_account_id
+              LEFT JOIN invoices i ON i.id=ct.invoice_id
+              LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type',ct.type))
+              LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key
+              LEFT JOIN prro_operations po ON po.id=pl.operation_id
+             WHERE ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT') AND ct.active=1 AND ct.amount>0
+               AND (ct.type='ADVANCE' OR ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
+               AND NOT EXISTS (SELECT 1 FROM product_stop_financial_settlements done WHERE done.product_id=? AND done.source_transaction_id=ct.id)
+             ORDER BY ct.created_at DESC,ct.id DESC
+            """,customerId,orderNo,productId);
         for(var row:rows) {
-            BigDecimal remaining=((BigDecimal)row.get("originalAmount")).subtract((BigDecimal)row.get("refundedAmount"));
-            String kind=String.valueOf(row.get("accountKind"));
+            BigDecimal original=(BigDecimal)row.get("originalAmount"), refunded=(BigDecimal)row.get("refundedAmount");
+            String type=String.valueOf(row.get("sourceType")), kind=String.valueOf(row.get("accountKind"));
+            BigDecimal remaining=original.subtract(refunded).max(BigDecimal.ZERO);
+            BigDecimal max="ADVANCE".equals(type)?WorkshopFinancialSettlementRules.maxSettlementAmount(original,refunded,availableForSettlement,BigDecimal.ZERO):remaining;
             String instrument=String.valueOf(row.get("paymentInstrument"));
-            boolean requiresPrro=WorkshopFinancialSettlementRules.requiresPrro(kind,instrument);
-            BigDecimal max=WorkshopFinancialSettlementRules.maxSettlementAmount((BigDecimal)row.get("originalAmount"),(BigDecimal)row.get("refundedAmount"),availableForSettlement,BigDecimal.ZERO);
-            row.put("remainingAmount",remaining);
-            row.put("maxSettlementAmount",max);
-            row.put("requiresPrro",requiresPrro);
-            row.put("requiresPaymentInstrument","BANK".equals(kind) && instrument.isBlank());
-            row.put("canRefund",max.signum()>0 && (!requiresPrro || "FISCALIZED".equals(row.get("originalPrroStatus"))));
-            if(row.get("originalPrroStatus")==null) row.put("originalPrroStatus","NOT_PREPARED");
+            boolean requires=WorkshopFinancialSettlementRules.requiresPrro(kind,instrument);
+            row.put("remainingAmount",remaining); row.put("maxSettlementAmount",max); row.put("requiresPrro",requires);
+            row.put("requiresPaymentInstrument","BANK".equals(kind)&&instrument.isBlank());
+            row.put("canRefund",max.signum()>0&&(!requires||"FISCALIZED".equals(row.get("originalPrroStatus"))));
+            if(row.get("originalPrroStatus")==null)row.put("originalPrroStatus","NOT_PREPARED");
+            row.put("documentLabel","ADVANCE".equals(type)?"Аванс клієнта":"Оплата рахунку №"+row.get("invoiceNo"));
         }
         return rows;
     }
@@ -317,20 +338,19 @@ public class WorkshopService {
         requireFinanceOperator(auth);
         var order=db.queryForMap("SELECT CustNo AS customerId FROM orders WHERE OrderNo=?",orderNo);
         var product=db.queryForMap("SELECT production_state FROM order_products WHERE id=? AND order_no=? AND active=1",productId,orderNo);
-        if(!"STOPPED".equals(product.get("production_state"))) throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
-        var lines=production.view(orderNo,auth).lines().stream().filter(l->l.productId()==productId && l.material()).toList();
-        if(!materialSettled(productId,lines)) throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
-        if(financialSettled(productId)) throw conflict("Фінансове врегулювання цього виробу вже завершено");
+        if(!"STOPPED".equals(product.get("production_state")))throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
+        var lines=production.view(orderNo,auth).lines().stream().filter(l->l.productId()==productId&&l.material()).toList();
+        if(!materialSettled(productId,lines))throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
+        if(financialSettled(productId))throw conflict("Фінансове врегулювання цього виробу вже завершено");
         long customerId=((Number)order.get("customerId")).longValue();
-        BigDecimal available=availableAdvance(customerId);
-        BigDecimal retained=retainedAdvance(orderNo,productId);
+        BigDecimal available=availableAdvance(customerId),retained=retainedAdvance(orderNo,productId);
         BigDecimal availableForSettlement=available.subtract(retained).max(BigDecimal.ZERO);
-        return Map.of("orderNo",orderNo,"productId",productId,"customerId",customerId,
-                "availableAdvance",available,"alreadyRetainedForOtherProducts",retained,
-                "availableForSettlement",availableForSettlement,
-                "sources",advanceSources(customerId,availableForSettlement),
-                "cashRefundAccounts",cash.refundAccountOptions(auth,true),
-                "nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
+        var sources=advanceSources(customerId,orderNo,productId,availableForSettlement);
+        boolean hasPrior=db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0;
+        return Map.of("orderNo",orderNo,"productId",productId,"customerId",customerId,"availableAdvance",available,
+                "alreadyRetainedForOtherProducts",retained,"availableForSettlement",availableForSettlement,
+                "sources",sources,"hasPriorSettlements",hasPrior,"canRecordNoPayment",sources.isEmpty()&&!hasPrior,
+                "cashRefundAccounts",cash.refundAccountOptions(auth,true),"nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
     }
 
     public List<Map<String,Object>> pendingStopRequests(Authentication auth) {
@@ -349,87 +369,117 @@ public class WorkshopService {
             }
             long requestId=((Number)row.get("id")).longValue();
             row.put("productIds",db.queryForList("SELECT product_id FROM workshop_stop_request_products WHERE request_id=? ORDER BY product_id",Long.class,requestId));
-            row.put("products",db.queryForList("SELECT p.id,p.client_product_id,p.production_state,COALESCE(ms.material_done,0) AS materialSettled,COALESCE(fs.financial_done,0) AS financialSettled FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id LEFT JOIN (SELECT product_id,1 AS material_done FROM product_stop_material_settlements GROUP BY product_id) ms ON ms.product_id=p.id LEFT JOIN (SELECT product_id,MAX(CASE WHEN decision='KEEP_ADVANCE' OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')) THEN 1 ELSE 0 END) AS financial_done FROM product_stop_financial_settlements GROUP BY product_id) fs ON fs.product_id=p.id WHERE rp.request_id=? ORDER BY p.id",requestId));
+            row.put("products",db.queryForList("SELECT p.id,p.client_product_id,p.production_state,COALESCE(ms.material_done,0) AS materialSettled,COALESCE(fs.financial_done,0) AS financialSettled FROM workshop_stop_request_products rp JOIN order_products p ON p.id=rp.product_id LEFT JOIN (SELECT product_id,1 AS material_done FROM product_stop_material_settlements GROUP BY product_id) ms ON ms.product_id=p.id LEFT JOIN (SELECT product_id,CASE WHEN COUNT(*)>0 AND MIN(CASE WHEN decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT') OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')) THEN 1 ELSE 0 END)=1 THEN 1 ELSE 0 END AS financial_done FROM product_stop_financial_settlements GROUP BY product_id) fs ON fs.product_id=p.id WHERE rp.request_id=? ORDER BY p.id",requestId));
             visible.add(row);
         }
         return visible;
     }
     public View settleStoppedFinance(long orderNo,long productId,StopFinancialRequest request,Authentication auth) {
         requireFinanceOperator(auth);
-        if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,orderNo).isEmpty())
-            throw conflict("Замовлення не знайдено");
+        if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,orderNo).isEmpty())throw conflict("Замовлення не знайдено");
         var v=view(orderNo,auth);
-        if(v.revision()!=request.expectedRevision()) throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
-        var p=v.products().stream().filter(item->item.id()==productId).findFirst()
-                .orElseThrow(()->conflict("Виріб не належить цьому замовленню"));
-        if(p.state()!=State.STOPPED) throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
-        if(!p.materialSettled()) throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
-        if(p.financialSettlement()!=null) throw conflict("Фінансове врегулювання цього виробу вже записано");
+        if(v.revision()!=request.expectedRevision())throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
+        var p=v.products().stream().filter(item->item.id()==productId).findFirst().orElseThrow(()->conflict("Виріб не належить цьому замовленню"));
+        if(p.state()!=State.STOPPED)throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
+        if(!p.materialSettled())throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
+        if(p.financialSettled())throw conflict("Фінансове врегулювання цього виробу вже завершено");
         long customerId=db.queryForObject("SELECT CustNo FROM orders WHERE OrderNo=?",Long.class,orderNo);
         db.queryForObject("SELECT CustNo FROM customer WHERE CustNo=? FOR UPDATE",Long.class,customerId);
-        var sourceRows=db.queryForList("SELECT ct.id,ct.customer_id,ct.branch_id,ct.amount,ct.type,ct.active,le.cash_account_id,a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,po.status AS original_prro_status FROM customer_transactions ct JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN' AND le.category='CUSTOMER_ADVANCE' AND le.cash_account_id IS NOT NULL JOIN cash_accounts a ON a.id=le.cash_account_id LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type','ADVANCE')) LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key LEFT JOIN prro_operations po ON po.id=pl.operation_id WHERE ct.id=? FOR UPDATE",request.sourceTransactionId());
-        if(sourceRows.size()!=1) throw conflict("Не вдалося однозначно визначити початкове надходження авансу");
-        var source=sourceRows.get(0);
-        boolean active=Boolean.TRUE.equals(source.get("active")) || (source.get("active") instanceof Number n && n.intValue()==1);
-        if(!"ADVANCE".equals(source.get("type")) || !active
-                || ((Number)source.get("customer_id")).longValue()!=customerId)
-            throw conflict("Обране надходження не є активним авансом цього клієнта");
-        BigDecimal refunded=db.queryForObject("SELECT COALESCE(SUM(-amount),0) FROM customer_transactions WHERE parent_transaction_id=? AND type='REFUND' AND active=1",BigDecimal.class,request.sourceTransactionId());
-        BigDecimal currentAdvance=availableAdvance(customerId);
-        BigDecimal retainedForOtherProducts=retainedAdvance(orderNo,productId);
-        BigDecimal max=WorkshopFinancialSettlementRules.maxSettlementAmount((BigDecimal)source.get("amount"),refunded,currentAdvance,retainedForOtherProducts);
-        if(request.amount().compareTo(max)>0) throw conflict("Сума перевищує доступний невикористаний аванс. Максимум: "+max);
-        String instrument=String.valueOf(source.get("payment_instrument"));
-        if(instrument.isBlank() && request.paymentInstrument()!=null) instrument=request.paymentInstrument().trim();
-        if("BANK".equals(source.get("account_kind")) && instrument.isBlank())
-            throw conflict("Для старого банківського надходження оберіть фактичний засіб оплати: IBAN-переказ, POS, інтернет-еквайринг або QR.");
-        boolean requiresPrro=WorkshopFinancialSettlementRules.requiresPrro(String.valueOf(source.get("account_kind")),instrument);
-        String prroStatus="NOT_REQUIRED";
-        Long refundTransactionId=null;
-        Long sourceCashAccountId=((Number)source.get("cash_account_id")).longValue();
-        Long refundCashAccountId=null;
-        String note=request.reasonCode()+(request.note()==null || request.note().isBlank()?"":": "+request.note().trim());
-        if(request.decision()==FinancialDecision.REFUND) {
-            if(request.refundCashAccountId()==null) throw conflict("Оберіть касу або банківський рахунок для виплати повернення");
-            boolean cashRefund="BRANCH_CASH".equals(source.get("account_kind")) || "CENTRAL_CASH".equals(source.get("account_kind"));
-            var payout=db.queryForList("SELECT id,kind FROM cash_accounts WHERE id=?",request.refundCashAccountId());
-            if(payout.size()!=1) throw conflict("Рахунок для виплати повернення не знайдено");
-            String payoutKind=String.valueOf(payout.get(0).get("kind"));
-            if(cashRefund ? !Set.of("BRANCH_CASH","CENTRAL_CASH").contains(payoutKind) : !"BANK".equals(payoutKind))
-                throw conflict(cashRefund ? "Готівкове повернення потрібно провести з каси" : "Безготівкове повернення потрібно провести з банківського рахунку");
-            refundCashAccountId=request.refundCashAccountId();
-            if(requiresPrro && !"FISCALIZED".equals(source.get("original_prro_status")))
-                throw conflict("Початкове надходження підлягає фіскалізації. Спочатку фіскалізуйте його чек; відсутність чека не дозволяє обійти ПРРО при поверненні");
-            db.update("INSERT INTO customer_transactions(customer_id,branch_id,order_no,invoice_id,type,amount,parent_transaction_id,created_at,reference,note,active) VALUES(?,?,?,NULL,'REFUND',?,?,CURRENT_TIMESTAMP(6),?,?,1)",
-                    customerId,source.get("branch_id"),orderNo,request.amount().negate(),request.sourceTransactionId(),
-                    "STOP-REFUND-"+productId,note);
-            refundTransactionId=db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
-            cash.refundCustomer(refundCashAccountId,request.amount(),customerId,refundTransactionId,orderNo,
-                    "STOP-REFUND-"+productId,note,auth);
-            if(requiresPrro) prroStatus="PENDING";
+        if(request.decision()==FinancialDecision.NO_PAYMENT) {
+            if(request.sourceTransactionId()!=null||request.amount().signum()!=0)throw conflict("Для рішення «Надходжень не було» не можна передавати джерело або суму");
+            if(db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0)throw conflict("Для виробу вже є фінансові записи");
+            var found=advanceSources(customerId,orderNo,productId,availableAdvance(customerId).subtract(retainedAdvance(orderNo,productId)).max(BigDecimal.ZERO));
+            if(!found.isEmpty())throw conflict("Знайдено надходження коштів. Оберіть джерело для врегулювання");
+            db.update("""
+                INSERT INTO product_stop_financial_settlements
+                  (product_id,source_transaction_id,source_type,invoice_id,decision,amount,reason_code,note,refund_transaction_id,
+                   cash_account_id,refund_cash_account_id,payment_instrument,requires_prro,prro_status,actor)
+                VALUES(?,NULL,'NONE',NULL,'NO_PAYMENT',0,?,?,NULL,NULL,NULL,NULL,FALSE,'NOT_REQUIRED',?)
+                """,productId,request.reasonCode(),request.note()==null?"":request.note().trim(),auth.getName());
+            audit(orderNo,productId,"FINANCIAL_SETTLEMENT","Підтверджено відсутність надходжень коштів",auth);
+            aggregate(orderNo); return view(orderNo,auth);
         }
-        db.update("INSERT INTO product_stop_financial_settlements(product_id,source_transaction_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,refund_cash_account_id,payment_instrument,requires_prro,prro_status,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                productId,request.sourceTransactionId(),request.decision().name(),request.amount(),request.reasonCode(),
-                request.note()==null?"":request.note().trim(),refundTransactionId,sourceCashAccountId,refundCashAccountId,
-                instrument.isBlank()?null:instrument,requiresPrro && request.decision()==FinancialDecision.REFUND,prroStatus,auth.getName());
-        audit(orderNo,productId,"FINANCIAL_SETTLEMENT",
-                request.decision()==FinancialDecision.KEEP_ADVANCE?"Аванс залишено на балансі клієнта":"Проведено повернення авансу клієнту",auth);
-        aggregate(orderNo);
-        return view(orderNo,auth);
+        if(request.sourceTransactionId()==null||request.amount().signum()<=0)throw conflict("Оберіть конкретне джерело надходження та суму");
+        var rows=db.queryForList("""
+            SELECT ct.id,ct.customer_id,ct.branch_id,ct.amount,ct.type,ct.invoice_id,ct.active,le.cash_account_id,
+                   a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,
+                   po.status AS original_prro_status
+              FROM customer_transactions ct
+              JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN'
+                   AND le.category=CASE WHEN ct.type='ADVANCE' THEN 'CUSTOMER_ADVANCE' ELSE 'PAYMENT_RECEIVED' END AND le.cash_account_id IS NOT NULL
+              JOIN cash_accounts a ON a.id=le.cash_account_id
+              LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type',ct.type))
+              LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key
+              LEFT JOIN prro_operations po ON po.id=pl.operation_id
+             WHERE ct.id=? AND ct.customer_id=? AND ct.type IN ('ADVANCE','PAYMENT') AND ct.active=1 FOR UPDATE
+            """,request.sourceTransactionId(),customerId);
+        if(rows.size()!=1)throw conflict("Не вдалося однозначно визначити початкове надходження");
+        var source=rows.get(0); String sourceType=String.valueOf(source.get("type"));
+        if(request.decision()==FinancialDecision.KEEP_ADVANCE&&!"ADVANCE".equals(sourceType))throw conflict("Рішення «Залишити аванс» доступне лише для авансового надходження");
+        if(request.decision()==FinancialDecision.KEEP_PAYMENT&&!"PAYMENT".equals(sourceType))throw conflict("Рішення «Залишити оплату» доступне лише для оплати рахунку");
+        Long invoiceId=source.get("invoice_id")==null?null:((Number)source.get("invoice_id")).longValue();
+        if("PAYMENT".equals(sourceType)&&(invoiceId==null||db.queryForObject("SELECT COUNT(*) FROM invoice_orders WHERE invoice_id=? AND order_no=?",Long.class,invoiceId,orderNo)==0))
+            throw conflict("Оплата рахунку не належить цьому замовленню");
+        BigDecimal refunded=db.queryForObject("SELECT COALESCE(SUM(-amount),0) FROM customer_transactions WHERE parent_transaction_id=? AND type='REFUND' AND active=1",BigDecimal.class,request.sourceTransactionId());
+        BigDecimal max=((BigDecimal)source.get("amount")).subtract(refunded).max(BigDecimal.ZERO);
+        if("ADVANCE".equals(sourceType))max=WorkshopFinancialSettlementRules.maxSettlementAmount((BigDecimal)source.get("amount"),refunded,availableAdvance(customerId),retainedAdvance(orderNo,productId));
+        if(request.amount().compareTo(max)!=0)throw conflict("Потрібно врегулювати весь залишок обраного джерела: "+max+" грн. Кожне надходження врегульовується окремо");
+        String instrument=String.valueOf(source.get("payment_instrument"));
+        if(instrument.isBlank()&&request.paymentInstrument()!=null)instrument=request.paymentInstrument().trim();
+        if("BANK".equals(source.get("account_kind"))&&instrument.isBlank())throw conflict("Для старого банківського надходження оберіть фактичний засіб оплати.");
+        boolean requiresPrro=WorkshopFinancialSettlementRules.requiresPrro(String.valueOf(source.get("account_kind")),instrument);
+        String prroStatus="NOT_REQUIRED"; Long refundTransactionId=null,sourceAccount=((Number)source.get("cash_account_id")).longValue(),payoutAccount=null;
+        String note=request.reasonCode()+(request.note()==null||request.note().isBlank()?"":": "+request.note().trim());
+        if(request.decision()==FinancialDecision.REFUND) {
+            if(request.refundCashAccountId()==null)throw conflict("Оберіть касу або банківський рахунок для виплати повернення");
+            boolean cashRefund=Set.of("BRANCH_CASH","CENTRAL_CASH").contains(source.get("account_kind"));
+            var payout=db.queryForList("SELECT id,kind FROM cash_accounts WHERE id=?",request.refundCashAccountId());
+            if(payout.size()!=1)throw conflict("Рахунок для виплати повернення не знайдено");
+            String payoutKind=String.valueOf(payout.get(0).get("kind"));
+            if(cashRefund?!Set.of("BRANCH_CASH","CENTRAL_CASH").contains(payoutKind):!"BANK".equals(payoutKind))
+                throw conflict(cashRefund?"Готівкове повернення потрібно провести з каси":"Безготівкове повернення потрібно провести з банківського рахунку");
+            payoutAccount=request.refundCashAccountId();
+            if(requiresPrro&&!"FISCALIZED".equals(source.get("original_prro_status")))throw conflict("Спочатку фіскалізуйте початкове надходження. Обхід ПРРО заборонений");
+            db.update("""
+                INSERT INTO customer_transactions(customer_id,branch_id,order_no,invoice_id,type,amount,parent_transaction_id,created_at,reference,note,active)
+                VALUES(?,?,?,?, 'REFUND',?,?,CURRENT_TIMESTAMP(6),?,?,1)
+                """,customerId,source.get("branch_id"),orderNo,invoiceId,request.amount().negate(),request.sourceTransactionId(),
+                "STOP-REFUND-"+productId+"-"+request.sourceTransactionId(),note);
+            refundTransactionId=db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+            cash.refundCustomer(payoutAccount,request.amount(),customerId,refundTransactionId,orderNo,
+                "STOP-REFUND-"+productId+"-"+request.sourceTransactionId(),note,auth,invoiceId);
+            if(requiresPrro)prroStatus="PENDING";
+        } else if(request.decision()!=FinancialDecision.KEEP_ADVANCE&&request.decision()!=FinancialDecision.KEEP_PAYMENT)throw conflict("Невідоме рішення фінансового врегулювання");
+        db.update("""
+            INSERT INTO product_stop_financial_settlements(product_id,source_transaction_id,source_type,invoice_id,decision,amount,
+              reason_code,note,refund_transaction_id,cash_account_id,refund_cash_account_id,payment_instrument,requires_prro,prro_status,actor)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,productId,request.sourceTransactionId(),sourceType,invoiceId,request.decision().name(),request.amount(),
+            request.reasonCode(),request.note()==null?"":request.note().trim(),refundTransactionId,sourceAccount,payoutAccount,
+            instrument.isBlank()?null:instrument,requiresPrro&&request.decision()==FinancialDecision.REFUND,prroStatus,auth.getName());
+        audit(orderNo,productId,"FINANCIAL_SETTLEMENT",switch(request.decision()) {
+            case KEEP_ADVANCE -> "Аванс залишено на балансі клієнта";
+            case KEEP_PAYMENT -> "Оплату рахунку залишено; право на виріб зберігається за клієнтом";
+            case REFUND -> "Проведено повернення клієнту";
+            default -> "Фінансове врегулювання";
+        },auth);
+        aggregate(orderNo); return view(orderNo,auth);
     }
     private boolean financialSettled(long productId) {
-        var rows=db.queryForList("SELECT decision,requires_prro,prro_status FROM product_stop_financial_settlements WHERE product_id=?",productId);
-        if(rows.isEmpty()) return false;
-        var row=rows.get(0);
-        boolean requires=row.get("requires_prro") instanceof Number n && n.intValue()==1 || Boolean.TRUE.equals(row.get("requires_prro"));
-        return "KEEP_ADVANCE".equals(row.get("decision"))
-                || ("REFUND".equals(row.get("decision")) && (!requires || "FISCALIZED".equals(row.get("prro_status"))));
+        Long total=db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId);
+        Long pending=db.queryForObject("""
+            SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=? AND NOT (
+              decision IN ('KEEP_ADVANCE','KEEP_PAYMENT','NO_PAYMENT')
+              OR (decision='REFUND' AND (requires_prro=0 OR prro_status='FISCALIZED')))
+            """,Long.class,productId);
+        return total!=null&&total>0&&pending!=null&&pending==0;
     }
     private FinancialSettlement financialSettlement(long productId) {
-        var rows=db.query("SELECT source_transaction_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,refund_cash_account_id,requires_prro,prro_status,actor,created_at FROM product_stop_financial_settlements WHERE product_id=?",
-            (rs,n)->new FinancialSettlement(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getString(5),
-                rs.getObject(6)==null?null:rs.getLong(6),rs.getObject(7)==null?null:rs.getLong(7),rs.getObject(8)==null?null:rs.getLong(8),rs.getBoolean(9),
-                rs.getString(10),rs.getString(11),rs.getObject(12,LocalDateTime.class)),productId);
+        var rows=db.query("SELECT source_transaction_id,source_type,invoice_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,refund_cash_account_id,requires_prro,prro_status,actor,created_at FROM product_stop_financial_settlements WHERE product_id=? ORDER BY id",
+            (rs,n)->new FinancialSettlement(rs.getObject(1)==null?null:rs.getLong(1),rs.getString(2),rs.getObject(3)==null?null:rs.getLong(3),
+                rs.getString(4),rs.getBigDecimal(5),rs.getString(6),rs.getString(7),rs.getObject(8)==null?null:rs.getLong(8),
+                rs.getObject(9)==null?null:rs.getLong(9),rs.getObject(10)==null?null:rs.getLong(10),rs.getBoolean(11),rs.getString(12),
+                rs.getString(13),rs.getObject(14,LocalDateTime.class)),productId);
         return rows.isEmpty()?null:rows.get(0);
     }
     public void markRefundPrroStatus(long refundTransactionId,String status) {
