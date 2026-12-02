@@ -108,7 +108,7 @@ public class WorkshopService {
     private boolean manager(Authentication auth) {
         if(auth==null || !auth.isAuthenticated()) return false;
         return users.findByUsername(auth.getName()).map(u->u.getRoles().stream()
-                .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_SELLER").contains(r.getName()))).orElse(false);
+                .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_SELLER","ROLE_MANAGER","ROLE_LEVEL2").contains(r.getName()))).orElse(false);
     }
     private List<Event> events(long pid) {
         return db.query("SELECT revision,action,actor,note,created_at,snapshot FROM product_production_events WHERE order_product_id=? ORDER BY revision DESC",
