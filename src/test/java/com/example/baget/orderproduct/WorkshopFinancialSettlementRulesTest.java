@@ -33,6 +33,22 @@ class WorkshopFinancialSettlementRulesTest {
     }
 
     @Test
+    void invoicePaymentShareIsAllocatedAcrossOrdersAndProducts() {
+        assertEquals(n("60.00"),WorkshopFinancialSettlementRules.invoiceProductShare(
+                n("100.00"),n("100.00"),n("100.00"),n("60.00"),n("100.00")));
+        assertEquals(n("24.00"),WorkshopFinancialSettlementRules.invoiceProductShare(
+                n("100.00"),n("60.00"),n("100.00"),n("40.00"),n("100.00")));
+        assertEquals(n("15.00"),WorkshopFinancialSettlementRules.invoiceProductShare(
+                n("50.00"),n("100.00"),n("100.00"),n("30.00"),n("100.00")));
+    }
+
+    @Test
+    void rejectsInvalidInvoicePaymentShareInputs() {
+        assertThrows(IllegalArgumentException.class,()->WorkshopFinancialSettlementRules.invoiceProductShare(
+                n("100.00"),n("100.00"),n("0.00"),n("60.00"),n("100.00")));
+    }
+
+    @Test
     void rejectsNegativeAmountsInRefundLimitCalculation() {
         assertThrows(IllegalArgumentException.class,()->WorkshopFinancialSettlementRules.maxSettlementAmount(
                 n("100.00"),n("-1.00"),n("100.00"),n("0.00")));
