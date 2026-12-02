@@ -479,6 +479,8 @@ public class WorkshopService {
             aggregate(orderNo); return view(orderNo,auth);
         }
         if(request.sourceTransactionId()==null||request.amount().signum()<=0)throw conflict("Оберіть конкретне джерело надходження та суму");
+        if(db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=? AND source_transaction_id=?",Long.class,productId,request.sourceTransactionId())>0)
+            throw conflict("Це джерело вже врегульовано для цього виробу");
         var rows=db.queryForList("""
             SELECT ct.id,ct.customer_id,ct.branch_id,
                    CASE WHEN ct.type='ADVANCE_ALLOCATION' THEN ABS(ct.amount) ELSE ct.amount END AS amount,
