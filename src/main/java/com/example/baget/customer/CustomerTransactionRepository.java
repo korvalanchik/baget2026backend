@@ -45,6 +45,7 @@ public interface CustomerTransactionRepository extends JpaRepository<CustomerTra
                 and exists (
                     select parent.id from CustomerTransaction parent
                     where parent.id = ct.parentTransactionId
+                      and parent.customer.custNo = ct.customer.custNo
                       and parent.type = com.example.baget.customer.CustomerTransactionType.ADVANCE
                 ))
         )
