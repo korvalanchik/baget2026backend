@@ -517,7 +517,11 @@ public class WorkshopService {
         if(request.amount().compareTo(max)!=0)throw conflict("Потрібно врегулювати весь залишок обраного джерела: "+max+" грн. Кожне надходження врегульовується окремо");
         String instrument=String.valueOf(source.get("payment_instrument"));
         if(instrument.isBlank()&&request.paymentInstrument()!=null)instrument=request.paymentInstrument().trim();
-        if("BANK".equals(source.get("account_kind"))&&instrument.isBlank())throw conflict("Для старого банківського надходження оберіть фактичний засіб оплати.");
+        if("BANK".equals(source.get("account_kind"))&&String.valueOf(source.get("payment_instrument")).isBlank()) {
+            if(instrument.isBlank())throw conflict("Для старого банківського надходження потрібно підтвердити фактичний засіб оплати.");
+            if("BANK_TRANSFER".equals(instrument))
+                throw conflict("Старий банківський платіж без збереженого IBAN-інструмента не можна вручну звільнити від ПРРО. Потрібна документальна звірка.");
+        }
         boolean requiresPrro=WorkshopFinancialSettlementRules.requiresPrro(String.valueOf(source.get("account_kind")),instrument);
         String prroStatus="NOT_REQUIRED"; Long refundTransactionId=null,sourceAccount=((Number)source.get("cash_account_id")).longValue(),payoutAccount=null;
         String note=request.reasonCode()+(request.note()==null||request.note().isBlank()?"":": "+request.note().trim());
