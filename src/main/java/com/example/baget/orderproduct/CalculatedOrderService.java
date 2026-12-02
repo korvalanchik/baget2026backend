@@ -53,7 +53,7 @@ public class CalculatedOrderService {
         if(auth==null || !auth.isAuthenticated()) throw error(HttpStatus.UNAUTHORIZED,"AUTH_REQUIRED","Увійдіть до системи");
         var user=users.findByUsername(auth.getName()).orElseThrow(()->error(HttpStatus.FORBIDDEN,"ACCESS_DENIED","Користувача не знайдено"));
         var roles=user.getRoles().stream().map(Role::getName).toList();
-        if(roles.stream().noneMatch(Set.of("ROLE_ADMIN","ROLE_COUNTER","ROLE_LEVEL2","ROLE_MANAGER","ROLE_SELLER","ROLE_FOREMAN").contains
+        if(roles.stream().noneMatch(role -> Set.of("ROLE_ADMIN","ROLE_COUNTER","ROLE_LEVEL2","ROLE_MANAGER","ROLE_SELLER","ROLE_FOREMAN").contains(role)
                 || (allowFinanceRead && Set.of("ROLE_ACCOUNTANT","ROLE_BOOKKEEPER").contains(role))))
             throw error(HttpStatus.FORBIDDEN,"ACCESS_DENIED","Немає права оформлення замовлення");
         if(!roles.contains("ROLE_ADMIN") && user.getAllowedBranches().stream().noneMatch(b->b.getName().equals(branch)))
