@@ -84,7 +84,8 @@ public class WorkshopService {
         if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,id).isEmpty()) throw conflict("Замовлення не знайдено");
         var v=view(id,auth);
         if(v.revision()!=revision) throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
-        if(Set.of(5,10).contains(v.status())) throw conflict("Виконання замовлення припинено");
+        boolean workshopMode=Boolean.TRUE.equals(db.queryForObject("SELECT workshop_mode FROM orders WHERE OrderNo=?",Boolean.class,id));
+        if(Set.of(5,10).contains(v.status()) && !workshopMode) throw conflict("Виконання замовлення припинено");
         if(Boolean.TRUE.equals(db.queryForObject("SELECT production_finalized FROM orders WHERE OrderNo=?",Boolean.class,id)))
             throw conflict("Витрати замовлення вже підтверджені");
         if(db.queryForObject("SELECT COUNT(*) FROM invoice_orders io WHERE io.order_no=? AND NOT EXISTS(SELECT 1 FROM invoice_products ip WHERE ip.invoice_id=io.invoice_id)",Long.class,id)>0)
@@ -151,7 +152,8 @@ public class WorkshopService {
             throw conflict("Замовлення не знайдено");
         var v=view(id,auth);
         if(v.revision()!=request.expectedRevision()) throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
-        if(Set.of(5,10).contains(v.status()) || Boolean.TRUE.equals(db.queryForObject(
+        boolean workshopMode=Boolean.TRUE.equals(db.queryForObject("SELECT workshop_mode FROM orders WHERE OrderNo=?",Boolean.class,id));
+        if((Set.of(5,10).contains(v.status()) && !workshopMode) || Boolean.TRUE.equals(db.queryForObject(
                 "SELECT production_finalized FROM orders WHERE OrderNo=?",Boolean.class,id)))
             throw conflict("Виконання замовлення вже остаточно припинено або завершено");
         if(db.queryForObject("SELECT COUNT(*) FROM invoice_orders io WHERE io.order_no=? AND NOT EXISTS(SELECT 1 FROM invoice_products ip WHERE ip.invoice_id=io.invoice_id)",Long.class,id)>0)
@@ -264,11 +266,13 @@ public class WorkshopService {
     public record Confirmation(int schemaVersion,long productId,long revision,BigDecimal widthMm,BigDecimal heightMm,
             JsonNode configuration,List<ProductionService.Line> lines,BigDecimal total,String actor) {}
     private void aggregate(long id) {
-        long remaining=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0",Long.class,id);
+        long remaining=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=0 AND production_state<>'STOPPED'",Long.class,id);
+        long stopped=db.queryForObject("SELECT COUNT(*) FROM order_products WHERE order_no=? AND active=1 AND production_state='STOPPED'",Long.class,id);
         var total=db.queryForObject("SELECT COALESCE(SUM(actual_total),0) FROM order_products WHERE order_no=? AND active=1 AND production_confirmed=1",BigDecimal.class,id);
-        // Compatibility summary only; product states stay independent of invoice/payment statuses.
-        db.update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3) THEN ? ELSE StatusOrder END WHERE OrderNo=?",
-            remaining==0,total,remaining==0?3:2,id);
+        // Keep the order in the refusal column while any product-level cancellation awaits financial settlement.
+        int orderStatus=stopped>0?10:(remaining==0?3:2);
+        db.update("UPDATE orders SET production_finalized=?,production_total=?,StatusOrder=CASE WHEN StatusOrder IN (1,2,3,5,10) THEN ? ELSE StatusOrder END WHERE OrderNo=?",
+            remaining==0 && stopped==0,total,orderStatus,id);
         if(remaining==0) db.update("UPDATE orders SET ItemsTotal=?,TotalCost=(SELECT COALESCE(SUM(COALESCE(Cost,0)*actual_consumption),0) FROM items WHERE OrderNo=?) WHERE OrderNo=?",total,id,id);
     }
     private void audit(long id,long pid,String action,String note,Authentication auth) {
