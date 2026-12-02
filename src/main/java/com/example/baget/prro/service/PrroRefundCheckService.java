@@ -167,7 +167,7 @@ public class PrroRefundCheckService {
     }
 
     private RefundSource source(long refundTransactionId) {
-        var rows=db.query("SELECT refund.id AS refund_id,ABS(refund.amount) AS amount,refund.customer_id,d.branch_no AS branchNo,fs.source_transaction_id,fs.cash_account_id,a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,po.id AS original_operation_id,po.device_id AS original_device_id,po.fiscal_document_id AS original_fiscal_document_id,po.status AS original_status,d.rro_fn FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN cash_accounts a ON a.id=fs.cash_account_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type','ADVANCE')) JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key JOIN prro_operations po ON po.id=pl.operation_id JOIN prro_devices d ON d.id=po.device_id WHERE refund.id=? AND fs.decision='REFUND' AND fs.requires_prro=1",
+        var rows=db.query("SELECT refund.id AS refund_id,ABS(refund.amount) AS amount,refund.customer_id,d.branch_no AS branchNo,fs.source_transaction_id,fs.cash_account_id,a.kind AS account_kind,COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),''),fs.payment_instrument,'') AS payment_instrument,po.id AS original_operation_id,po.device_id AS original_device_id,po.fiscal_document_id AS original_fiscal_document_id,po.status AS original_status,d.rro_fn FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN cash_accounts a ON a.id=fs.cash_account_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type','ADVANCE')) JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key JOIN prro_operations po ON po.id=pl.operation_id JOIN prro_devices d ON d.id=po.device_id WHERE refund.id=? AND fs.decision='REFUND' AND fs.requires_prro=1",
                 (rs,n)->new RefundSource(rs.getLong("refund_id"),rs.getBigDecimal("amount"),rs.getLong("customer_id"),
                         rs.getLong("branchNo"),rs.getLong("source_transaction_id"),rs.getLong("cash_account_id"),
                         rs.getString("account_kind"),rs.getString("payment_instrument"),rs.getLong("original_operation_id"),
@@ -190,7 +190,7 @@ public class PrroRefundCheckService {
             case "CARD_POS" -> "ЕПЗ";
             case "INTERNET_ACQUIRING" -> "інтернет-еквайринг";
             case "QR_TRANSFER" -> "переказ через QR-код";
-            case "BANK_TRANSFER" -> "переказ на банківський рахунок";
+            case "BANK_TRANSFER" -> throw conflict("IBAN-переказ не потребує чека повернення ПРРО.");
             default -> throw conflict("Невідомий початковий засіб оплати.");
         };
         return new PaymentIdentity(PrroXmlDocumentBuilder.PaymentType.OTHER,name);
@@ -213,7 +213,7 @@ public class PrroRefundCheckService {
 
     public record PrepareRequest(@Positive long branchNo,@NotBlank @Size(max=32) String fiscalNumber,
             @NotBlank @Size(max=100000) String rroSignatureBase64,@NotBlank @Size(max=128) String signerKeyId,
-            @jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER|BANK_TRANSFER") String paymentInstrument) {}
+            @jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER") String paymentInstrument) {}
     public record PreparationResult(long operationId,String shiftKey,long deviceId,String fiscalNumber,int localNumber,
             String signerKeyId,String status,long dateTime,String signingInputBase64,String signingInputSha256,String previousDocumentSha256) {}
     public record OperationStatus(long refundTransactionId,Long operationId,String status,String fiscalDocumentId,String message) {}
