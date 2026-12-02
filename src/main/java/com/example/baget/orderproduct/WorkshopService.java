@@ -296,6 +296,18 @@ public class WorkshopService {
         return db.queryForObject("SELECT COALESCE(SUM(fs.amount),0) FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE p.order_no=? AND p.id<>? AND fs.decision='KEEP_ADVANCE'",
                 BigDecimal.class,orderNo,excludeProductId);
     }
+    private boolean hasFinancialSourcesForOrder(long customerId,long orderNo) {
+        Long count=db.queryForObject("""
+            SELECT COUNT(*) FROM customer_transactions ct
+             WHERE ct.customer_id=? AND ct.active=1 AND (
+                   (ct.type='ADVANCE' AND ct.amount>0)
+                OR (ct.type='PAYMENT' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
+                OR (ct.type='ADVANCE_ALLOCATION' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?))
+             )
+            """,Long.class,customerId,orderNo,orderNo);
+        return count!=null && count>0;
+    }
+
     private BigDecimal invoiceSourceShare(long orderNo,long productId,long invoiceId,BigDecimal sourceAmount) {
         var rows=db.queryForList("""
             SELECT io.amount AS orderAmount,
@@ -389,12 +401,14 @@ public class WorkshopService {
                AND a.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)
             """,Long.class,customerId,orderNo);
         boolean hasPrior=db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0;
+        boolean hasAnySources=hasFinancialSourcesForOrder(customerId,orderNo);
         var result=new LinkedHashMap<String,Object>();
         result.put("orderNo",orderNo); result.put("productId",productId); result.put("customerId",customerId);
         result.put("availableAdvance",available); result.put("alreadyRetainedForOtherProducts",retained);
         result.put("availableForSettlement",availableForSettlement); result.put("sources",sources);
-        result.put("hasPriorSettlements",hasPrior); result.put("unlinkedAdvanceAllocations",unlinkedAllocations);
-        result.put("canRecordNoPayment",sources.isEmpty()&&!hasPrior&&unlinkedAllocations==0);
+        result.put("hasPriorSettlements",hasPrior); result.put("hasAnySources",hasAnySources);
+        result.put("unlinkedAdvanceAllocations",unlinkedAllocations);
+        result.put("canRecordNoPayment",sources.isEmpty()&&!hasPrior&&!hasAnySources&&unlinkedAllocations==0);
         result.put("cashRefundAccounts",cash.refundAccountOptions(auth,true));
         result.put("nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
         return result;
@@ -436,7 +450,8 @@ public class WorkshopService {
             if(request.sourceTransactionId()!=null||request.amount().signum()!=0)throw conflict("Для рішення «Надходжень не було» не можна передавати джерело або суму");
             if(db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0)throw conflict("Для виробу вже є фінансові записи");
             var found=advanceSources(customerId,orderNo,productId,availableAdvance(customerId).subtract(retainedAdvance(orderNo,productId)).max(BigDecimal.ZERO));
-            if(!found.isEmpty() || db.queryForObject("SELECT COUNT(*) FROM customer_transactions a WHERE a.customer_id=? AND a.type='ADVANCE_ALLOCATION' AND a.active=1 AND a.parent_transaction_id IS NULL AND a.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)",Long.class,customerId,orderNo)>0)
+            if(!found.isEmpty() || hasFinancialSourcesForOrder(customerId,orderNo)
+                || db.queryForObject("SELECT COUNT(*) FROM customer_transactions a WHERE a.customer_id=? AND a.type='ADVANCE_ALLOCATION' AND a.active=1 AND a.parent_transaction_id IS NULL AND a.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)",Long.class,customerId,orderNo)>0)
                 throw conflict("Знайдено надходження або історичні зарахування авансу без джерела. Потрібна звірка перед підтвердженням відсутності коштів");
             db.update("""
                 INSERT INTO product_stop_financial_settlements
