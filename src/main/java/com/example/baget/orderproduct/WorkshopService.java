@@ -282,6 +282,82 @@ public class WorkshopService {
                 "availableForSettlement",availableForSettlement,
                 "sources",advanceSources(customerId,availableForSettlement));
     }
+
+    public View settleStoppedFinance(long orderNo,long productId,StopFinancialRequest request,Authentication auth) {
+        requireFinanceOperator(auth);
+        if(db.queryForList("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE",Long.class,orderNo).isEmpty())
+            throw conflict("Замовлення не знайдено");
+        var v=view(orderNo,auth);
+        if(v.revision()!=request.expectedRevision()) throw conflict("Дані змінилися. Оновіть картку перед повторною дією");
+        var p=v.products().stream().filter(item->item.id()==productId).findFirst()
+                .orElseThrow(()->conflict("Виріб не належить цьому замовленню"));
+        if(p.state()!=State.STOPPED) throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
+        if(!p.materialSettled()) throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
+        if(p.financialSettlement()!=null) throw conflict("Фінансове врегулювання цього виробу вже записано");
+        long customerId=db.queryForObject("SELECT CustNo FROM orders WHERE OrderNo=?",Long.class,orderNo);
+        db.queryForObject("SELECT CustNo FROM customer WHERE CustNo=? FOR UPDATE",Long.class,customerId);
+        var sourceRows=db.queryForList("SELECT ct.id,ct.customer_id,ct.branch_id,ct.amount,ct.type,ct.active,le.cash_account_id,a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,po.status AS original_prro_status FROM customer_transactions ct JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN' AND le.category='CUSTOMER_ADVANCE' AND le.cash_account_id IS NOT NULL JOIN cash_accounts a ON a.id=le.cash_account_id LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type','ADVANCE')) LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key LEFT JOIN prro_operations po ON po.id=pl.operation_id WHERE ct.id=? FOR UPDATE",request.sourceTransactionId());
+        if(sourceRows.size()!=1) throw conflict("Не вдалося однозначно визначити початкове надходження авансу");
+        var source=sourceRows.get(0);
+        boolean active=Boolean.TRUE.equals(source.get("active")) || (source.get("active") instanceof Number n && n.intValue()==1);
+        if(!"ADVANCE".equals(source.get("type")) || !active
+                || ((Number)source.get("customer_id")).longValue()!=customerId)
+            throw conflict("Обране надходження не є активним авансом цього клієнта");
+        BigDecimal refunded=db.queryForObject("SELECT COALESCE(SUM(-amount),0) FROM customer_transactions WHERE parent_transaction_id=? AND type='REFUND' AND active=1",BigDecimal.class,request.sourceTransactionId());
+        BigDecimal sourceRemaining=((BigDecimal)source.get("amount")).subtract(refunded);
+        BigDecimal availableForSettlement=availableAdvance(customerId).subtract(retainedAdvance(orderNo,productId)).max(BigDecimal.ZERO);
+        BigDecimal max=sourceRemaining.min(availableForSettlement);
+        if(request.amount().compareTo(max)>0) throw conflict("Сума перевищує доступний невикористаний аванс. Максимум: "+max);
+        boolean requiresPrro=!"BANK".equals(source.get("account_kind"))
+                || !"BANK_TRANSFER".equals(String.valueOf(source.get("payment_instrument")));
+        String prroStatus="NOT_REQUIRED";
+        Long refundTransactionId=null;
+        Long cashAccountId=((Number)source.get("cash_account_id")).longValue();
+        String note=request.reasonCode()+(request.note()==null || request.note().isBlank()?"":": "+request.note().trim());
+        if(request.decision()==FinancialDecision.REFUND) {
+            if(requiresPrro && !"FISCALIZED".equals(source.get("original_prro_status")))
+                throw conflict("Початкове надходження підлягає фіскалізації. Спочатку фіскалізуйте його чек; відсутність чека не дозволяє обійти ПРРО при поверненні");
+            db.update("INSERT INTO customer_transactions(customer_id,branch_id,order_no,invoice_id,type,amount,parent_transaction_id,created_at,reference,note,active) VALUES(?,?,?,NULL,'REFUND',?,?,CURRENT_TIMESTAMP(6),?,?,1)",
+                    customerId,source.get("branch_id"),orderNo,request.amount().negate(),request.sourceTransactionId(),
+                    "STOP-REFUND-"+productId,note);
+            refundTransactionId=db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+            cash.refundCustomer(cashAccountId,request.amount(),customerId,refundTransactionId,orderNo,
+                    "STOP-REFUND-"+productId,note,auth);
+            if(requiresPrro) prroStatus="PENDING";
+        }
+        db.update("INSERT INTO product_stop_financial_settlements(product_id,source_transaction_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,requires_prro,prro_status,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                productId,request.sourceTransactionId(),request.decision().name(),request.amount(),request.reasonCode(),
+                request.note()==null?"":request.note().trim(),refundTransactionId,cashAccountId,
+                requiresPrro && request.decision()==FinancialDecision.REFUND,prroStatus,auth.getName());
+        audit(orderNo,productId,"FINANCIAL_SETTLEMENT",
+                request.decision()==FinancialDecision.KEEP_ADVANCE?"Аванс залишено на балансі клієнта":"Проведено повернення авансу клієнту",auth);
+        aggregate(orderNo);
+        return view(orderNo,auth);
+    }
+    private boolean financialSettled(long productId) {
+        var rows=db.queryForList("SELECT decision,requires_prro,prro_status FROM product_stop_financial_settlements WHERE product_id=?",productId);
+        if(rows.isEmpty()) return false;
+        var row=rows.get(0);
+        boolean requires=row.get("requires_prro") instanceof Number n && n.intValue()==1 || Boolean.TRUE.equals(row.get("requires_prro"));
+        return "KEEP_ADVANCE".equals(row.get("decision"))
+                || ("REFUND".equals(row.get("decision")) && (!requires || "FISCALIZED".equals(row.get("prro_status"))));
+    }
+    private FinancialSettlement financialSettlement(long productId) {
+        var rows=db.query("SELECT source_transaction_id,decision,amount,reason_code,note,refund_transaction_id,cash_account_id,requires_prro,prro_status,actor,created_at FROM product_stop_financial_settlements WHERE product_id=?",
+            (rs,n)->new FinancialSettlement(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getString(5),
+                rs.getObject(6)==null?null:rs.getLong(6),rs.getObject(7)==null?null:rs.getLong(7),rs.getBoolean(8),
+                rs.getString(9),rs.getString(10),rs.getObject(11,LocalDateTime.class)),productId);
+        return rows.isEmpty()?null:rows.get(0);
+    }
+    public void markRefundFiscalized(long refundTransactionId,Authentication auth) {
+        requireFinanceOperator(auth);
+        var rows=db.queryForList("SELECT p.order_no,p.id FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE fs.refund_transaction_id=? AND fs.requires_prro=1",refundTransactionId);
+        if(rows.size()!=1) throw conflict("Не знайдено фінансове врегулювання для чека повернення");
+        long orderNo=((Number)rows.get(0).get("order_no")).longValue(),productId=((Number)rows.get(0).get("id")).longValue();
+        db.update("UPDATE product_stop_financial_settlements SET prro_status='FISCALIZED' WHERE refund_transaction_id=? AND prro_status IN ('PENDING','UNKNOWN_RESULT')",refundTransactionId);
+        audit(orderNo,productId,"REFUND_FISCALIZED","ДПС підтвердила чек повернення",auth);
+        aggregate(orderNo);
+    }
     public View complete(long id,long pid,long revision,Authentication auth) {
         var p=locked(id,pid,revision,auth);
         commercial.requireReady(pid);
