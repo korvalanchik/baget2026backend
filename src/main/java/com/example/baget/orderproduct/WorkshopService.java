@@ -242,7 +242,7 @@ public class WorkshopService {
                 "Фінансове врегулювання доступне адміністратору або касиру");
     }
     private BigDecimal availableAdvance(long customerId) {
-        return db.queryForObject("SELECT COALESCE(SUM(ct.amount),0) FROM customer_transactions ct WHERE ct.customer_id=? AND ct.active=1 AND (ct.type IN ('ADVANCE','ADVANCE_ALLOCATION') OR (ct.type='REFUND' AND EXISTS(SELECT 1 FROM customer_transactions parent WHERE parent.id=ct.parent_transaction_id AND parent.type='ADVANCE')))",
+        return db.queryForObject("SELECT COALESCE(SUM(ct.amount),0) FROM customer_transactions ct WHERE ct.customer_id=? AND ct.active=1 AND (ct.type IN ('ADVANCE','ADVANCE_ALLOCATION') OR (ct.type='REFUND' AND EXISTS(SELECT 1 FROM customer_transactions parent WHERE parent.id=ct.parent_transaction_id AND parent.customer_id=ct.customer_id AND parent.type='ADVANCE')))",
                 BigDecimal.class,customerId);
     }
     private BigDecimal retainedAdvance(long orderNo,long excludeProductId) {
