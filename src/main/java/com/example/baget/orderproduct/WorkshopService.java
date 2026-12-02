@@ -231,6 +231,57 @@ public class WorkshopService {
             (rs,n)->new MaterialSettlement(rs.getLong(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getBigDecimal(4),
                 rs.getBigDecimal(5),rs.getString(6),rs.getString(7),rs.getObject(8,LocalDateTime.class)),pid);
     }
+
+    private boolean financeOperator(Authentication auth) {
+        if(auth==null || !auth.isAuthenticated()) return false;
+        return users.findByUsername(auth.getName()).map(u->u.getRoles().stream()
+                .anyMatch(r->Set.of("ROLE_ADMIN","ROLE_COUNTER").contains(r.getName()))).orElse(false);
+    }
+    private void requireFinanceOperator(Authentication auth) {
+        if(!financeOperator(auth)) throw new PreviewException(HttpStatus.FORBIDDEN,"FINANCE_SETTLEMENT_REQUIRED",
+                "Фінансове врегулювання доступне адміністратору або касиру");
+    }
+    private BigDecimal availableAdvance(long customerId) {
+        return db.queryForObject("SELECT COALESCE(SUM(ct.amount),0) FROM customer_transactions ct WHERE ct.customer_id=? AND ct.active=1 AND (ct.type IN ('ADVANCE','ADVANCE_ALLOCATION') OR (ct.type='REFUND' AND EXISTS(SELECT 1 FROM customer_transactions parent WHERE parent.id=ct.parent_transaction_id AND parent.type='ADVANCE')))",
+                BigDecimal.class,customerId);
+    }
+    private BigDecimal retainedAdvance(long orderNo,long excludeProductId) {
+        return db.queryForObject("SELECT COALESCE(SUM(fs.amount),0) FROM product_stop_financial_settlements fs JOIN order_products p ON p.id=fs.product_id WHERE p.order_no=? AND p.id<>? AND fs.decision='KEEP_ADVANCE'",
+                BigDecimal.class,orderNo,excludeProductId);
+    }
+    private List<Map<String,Object>> advanceSources(long customerId,BigDecimal availableForSettlement) {
+        var rows=db.queryForList("SELECT ct.id AS sourceTransactionId,ct.amount AS originalAmount,ct.created_at AS createdAt,le.cash_account_id AS cashAccountId,a.name AS accountName,a.kind AS accountKind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS paymentInstrument,po.status AS originalPrroStatus,po.fiscal_document_id AS originalFiscalDocumentId,COALESCE((SELECT SUM(-r.amount) FROM customer_transactions r WHERE r.parent_transaction_id=ct.id AND r.type='REFUND' AND r.active=1),0) AS refundedAmount FROM customer_transactions ct JOIN ledger_entries le ON le.customer_tx_id=ct.id AND le.direction='IN' AND le.category='CUSTOMER_ADVANCE' AND le.cash_account_id IS NOT NULL JOIN cash_accounts a ON a.id=le.cash_account_id LEFT JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',ct.id,'type','ADVANCE')) LEFT JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key LEFT JOIN prro_operations po ON po.id=pl.operation_id WHERE ct.customer_id=? AND ct.type='ADVANCE' AND ct.active=1 AND ct.amount>0 ORDER BY ct.created_at DESC,ct.id DESC",customerId);
+        for(var row:rows) {
+            BigDecimal remaining=((BigDecimal)row.get("originalAmount")).subtract((BigDecimal)row.get("refundedAmount"));
+            String kind=String.valueOf(row.get("accountKind"));
+            String instrument=String.valueOf(row.get("paymentInstrument"));
+            boolean requiresPrro=!"BANK".equals(kind) || !"BANK_TRANSFER".equals(instrument);
+            BigDecimal max=remaining.min(availableForSettlement).max(BigDecimal.ZERO);
+            row.put("remainingAmount",remaining);
+            row.put("maxSettlementAmount",max);
+            row.put("requiresPrro",requiresPrro);
+            row.put("canRefund",max.signum()>0 && (!requiresPrro || "FISCALIZED".equals(row.get("originalPrroStatus"))));
+            if(row.get("originalPrroStatus")==null) row.put("originalPrroStatus","NOT_PREPARED");
+        }
+        return rows;
+    }
+    public Map<String,Object> stopFinanceOptions(long orderNo,long productId,Authentication auth) {
+        requireFinanceOperator(auth);
+        var order=db.queryForMap("SELECT CustNo AS customerId FROM orders WHERE OrderNo=?",orderNo);
+        var product=db.queryForMap("SELECT production_state FROM order_products WHERE id=? AND order_no=? AND active=1",productId,orderNo);
+        if(!"STOPPED".equals(product.get("production_state"))) throw conflict("Фінансове врегулювання доступне лише після припинення виробу");
+        var lines=production.view(orderNo,auth).lines().stream().filter(l->l.productId()==productId && l.material()).toList();
+        if(!materialSettled(productId,lines)) throw conflict("Спочатку завершіть матеріальне врегулювання виробу");
+        if(financialSettled(productId)) throw conflict("Фінансове врегулювання цього виробу вже завершено");
+        long customerId=((Number)order.get("customerId")).longValue();
+        BigDecimal available=availableAdvance(customerId);
+        BigDecimal retained=retainedAdvance(orderNo,productId);
+        BigDecimal availableForSettlement=available.subtract(retained).max(BigDecimal.ZERO);
+        return Map.of("orderNo",orderNo,"productId",productId,"customerId",customerId,
+                "availableAdvance",available,"alreadyRetainedForOtherProducts",retained,
+                "availableForSettlement",availableForSettlement,
+                "sources",advanceSources(customerId,availableForSettlement));
+    }
     public View complete(long id,long pid,long revision,Authentication auth) {
         var p=locked(id,pid,revision,auth);
         commercial.requireReady(pid);
