@@ -24,6 +24,8 @@ public class PrroTestCheckSubmissionService {
     private final PrroProperties properties;
     private final PrroOperationService operations;
     private final PrroSubmissionService submission;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.example.baget.orderproduct.WorkshopService workshop;
 
     public PrroTestCheckSubmissionService(PrroAccessService access, JdbcTemplate db,
                                           PrroProperties properties, PrroOperationService operations,
@@ -45,6 +47,11 @@ public class PrroTestCheckSubmissionService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некоректний ключ платежу.");
         }
         return submit(request, "PAYMENT", paymentRequestKey, authentication);
+    }
+
+    public SubmissionResult submitRefund(long refundTransactionId,SubmitRequest request,Authentication authentication) {
+        if(refundTransactionId<=0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Некоректний ідентифікатор повернення.");
+        return submit(request,"REFUND",Long.toString(refundTransactionId),authentication);
     }
 
     private SubmissionResult submit(SubmitRequest request, String expectedSource,
@@ -80,7 +87,9 @@ public class PrroTestCheckSubmissionService {
                     "Сертифікат підписувача не відповідає підготовленій операції.");
         }
         if (operation.status() != PrroOperationService.Status.PREPARED) {
-            return result(operations.get(operation.id()));
+            Operation current=operations.get(operation.id());
+            syncRefundStatus(expectedSource,expectedPaymentRequestKey,current);
+            return result(current);
         }
         PrroOperationService.PreparedSigningInput prepared =
                 operations.getPreparedSigningInput(operation.id());
@@ -112,12 +121,26 @@ public class PrroTestCheckSubmissionService {
                 .setLocalNumber(operation.localNumber())
                 .setCheckType(Check.Type.CHK)
                 .build();
+        Operation submitted;
         try {
-            return result(submission.submitSignedDocument(operation.id(), check, request.rroSignatureBase64()));
+            submitted=submission.submitSignedDocument(operation.id(),check,request.rroSignatureBase64());
         } catch (PrroSubmissionService.SubmissionOutcomeUnknownException ex) {
             // Do not retry automatically: inspection/reconciliation must resolve this operation.
-            return result(operations.get(operation.id()));
+            submitted=operations.get(operation.id());
         }
+        syncRefundStatus(expectedSource,expectedPaymentRequestKey,submitted);
+        return result(submitted);
+    }
+
+    private void syncRefundStatus(String source,String reference,PrroOperationService.Operation operation) {
+        if(!"REFUND".equals(source) || workshop==null) return;
+        String state=switch(operation.status()) {
+            case FISCALIZED -> "FISCALIZED";
+            case REJECTED -> "REJECTED";
+            case UNKNOWN_RESULT -> "UNKNOWN_RESULT";
+            default -> null;
+        };
+        if(state!=null) workshop.markRefundPrroStatus(Long.parseLong(reference),state);
     }
 
     private static SubmissionResult result(PrroOperationService.Operation operation) {
