@@ -59,7 +59,7 @@ public class CashService {
  }
  @Transactional(propagation=Propagation.MANDATORY)
  public long refundCustomer(long accountId,BigDecimal amount,long customerId,long transactionId,long orderNo,String reference,String note,Authentication authentication,Long invoiceId){
-  var u=user(authentication);serialize();var acc=account(accountId);view(u,acc);ready(acc);
+  var u=user(authentication);if(!editor(u))throw denied();serialize();var acc=account(accountId);ready(acc);
   if(!Set.of("BRANCH_CASH","CENTRAL_CASH","BANK").contains(acc.get("kind")))throw denied();
   positive(amount);enough(accountId,amount);
   db.update("INSERT INTO ledger_entries(branch_id,direction,category,amount,created_at,created_by,cash_account_id,customer_id,customer_tx_id,payer_id,order_id,invoice_id,reference,note) VALUES(?,'OUT','CUSTOMER_REFUND',?,CURRENT_TIMESTAMP(6),?,?,?,?,?,?,?,?,?)",
@@ -107,15 +107,9 @@ public class CashService {
  }
  /** Accounts eligible for customer refunds. Cash refunds stay cash; non-cash refunds stay on a bank account. */
  public Object refundAccountOptions(Authentication a,boolean cashRefund){
-  var u=user(a);
-  if(!cashRefund&&!editor(u))throw denied();
+  var u=user(a);if(!editor(u))throw denied();
   var rows=db.queryForList("SELECT id,name,kind,branch_no FROM cash_accounts WHERE initialized=1 AND kind IN ("+(cashRefund?"'BRANCH_CASH','CENTRAL_CASH'":"'BANK'")+") ORDER BY kind,name");
-  return rows.stream().filter(acc->{
-   String kind=String.valueOf(acc.get("kind"));
-   if("CENTRAL_CASH".equals(kind)||"BANK".equals(kind))return editor(u);
-   long branchNo=num(acc,"branch_no");
-   return role(u,"ROLE_ADMIN")||u.getAllowedBranches().stream().anyMatch(b->b.getBranchNo()==branchNo);
-  }).map(acc->Map.of("id",acc.get("id"),"name",acc.get("name"),"kind",acc.get("kind"))).toList();
+  return rows.stream().map(acc->Map.of("id",acc.get("id"),"name",acc.get("name"),"kind",acc.get("kind"))).toList();
  }
  public Object paymentOptions(long branch,Authentication a){var u=user(a);own(branch);boolean crossBranch=!role(u,"ROLE_ADMIN")&&!u.getAllowedBranches().stream().anyMatch(b->b.getBranchNo()==branch);if(crossBranch&&!role(u,"ROLE_ACCOUNTANT"))throw denied();if(crossBranch)return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND a.kind='BANK' ORDER BY a.name");branch(u,branch);return db.queryForList("SELECT a.id,a.name,a.kind FROM cash_accounts a JOIN branch_commercial_settings s ON s.branch_no=a.branch_no AND s.mode='OWN' WHERE a.initialized=1 AND (a.kind='BANK' OR (a.kind='BRANCH_CASH' AND a.branch_no=?)"+(editor(u)?" OR a.kind='CENTRAL_CASH'":"")+") ORDER BY a.kind,a.name",branch);}
  public Object overview(Authentication a){return overview(a,null);}
