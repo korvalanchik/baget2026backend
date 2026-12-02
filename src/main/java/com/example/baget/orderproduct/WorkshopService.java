@@ -375,7 +375,7 @@ public class WorkshopService {
                     OR (ct.type='PAYMENT' AND ct.invoice_id IN (SELECT io.invoice_id FROM invoice_orders io WHERE io.order_no=?)))
                AND NOT EXISTS (SELECT 1 FROM product_stop_financial_settlements done WHERE done.product_id=? AND done.source_transaction_id=ct.id)
              ORDER BY ct.created_at DESC,ct.id DESC
-            """,customerId,orderNo,orderNo,productId,productId);
+            """,productId,customerId,orderNo,orderNo,productId);
         for(var row:rows) {
             BigDecimal original=(BigDecimal)row.get("originalAmount"), refunded=(BigDecimal)row.get("refundedAmount");
             String type=String.valueOf(row.get("sourceType")), kind=String.valueOf(row.get("accountKind"));
