@@ -87,7 +87,7 @@ public class PrroTestCheckSubmissionService {
                     "Сертифікат підписувача не відповідає підготовленій операції.");
         }
         if (operation.status() != PrroOperationService.Status.PREPARED) {
-            Operation current=operations.get(operation.id());
+            PrroOperationService.Operation current=operations.get(operation.id());
             syncRefundStatus(expectedSource,expectedPaymentRequestKey,current);
             return result(current);
         }
@@ -121,7 +121,7 @@ public class PrroTestCheckSubmissionService {
                 .setLocalNumber(operation.localNumber())
                 .setCheckType(Check.Type.CHK)
                 .build();
-        Operation submitted;
+        PrroOperationService.Operation submitted;
         try {
             submitted=submission.submitSignedDocument(operation.id(),check,request.rroSignatureBase64());
         } catch (PrroSubmissionService.SubmissionOutcomeUnknownException ex) {
