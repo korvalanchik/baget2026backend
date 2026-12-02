@@ -167,12 +167,12 @@ public class PrroRefundCheckService {
     }
 
     private RefundSource source(long refundTransactionId) {
-        var rows=db.query("SELECT refund.id AS refund_id,ABS(refund.amount) AS amount,refund.customer_id,refund.branch_id,fs.source_transaction_id,fs.cash_account_id,a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,po.id AS original_operation_id,po.device_id AS original_device_id,po.fiscal_document_id AS original_fiscal_document_id,po.status AS original_status,d.branch_no,d.rro_fn FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN cash_accounts a ON a.id=fs.cash_account_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type','ADVANCE')) JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key JOIN prro_operations po ON po.id=pl.operation_id JOIN prro_devices d ON d.id=po.device_id WHERE refund.id=? AND fs.decision='REFUND' AND fs.requires_prro=1",
+        var rows=db.query("SELECT refund.id AS refund_id,ABS(refund.amount) AS amount,refund.customer_id,d.branch_no AS branchNo,fs.source_transaction_id,fs.cash_account_id,a.kind AS account_kind,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),'') AS payment_instrument,po.id AS original_operation_id,po.device_id AS original_device_id,po.fiscal_document_id AS original_fiscal_document_id,po.status AS original_status,d.branch_no,d.rro_fn FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN cash_accounts a ON a.id=fs.cash_account_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type','ADVANCE')) JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key JOIN prro_operations po ON po.id=pl.operation_id JOIN prro_devices d ON d.id=po.device_id WHERE refund.id=? AND fs.decision='REFUND' AND fs.requires_prro=1",
                 (rs,n)->new RefundSource(rs.getLong("refund_id"),rs.getBigDecimal("amount"),rs.getLong("customer_id"),
-                        rs.getLong("branch_id"),rs.getLong("source_transaction_id"),rs.getLong("cash_account_id"),
+                        rs.getLong("branchNo"),rs.getLong("source_transaction_id"),rs.getLong("cash_account_id"),
                         rs.getString("account_kind"),rs.getString("payment_instrument"),rs.getLong("original_operation_id"),
                         rs.getLong("original_device_id"),rs.getString("original_fiscal_document_id"),rs.getString("original_status"),
-                        rs.getLong("branch_no"),rs.getString("rro_fn")),refundTransactionId);
+                        rs.getLong("branchNo"),rs.getString("rro_fn")),refundTransactionId);
         if(rows.size()!=1) throw conflict("Не знайдено однозначного фіскалізованого початкового надходження для повернення.");
         return rows.get(0);
     }
@@ -222,10 +222,7 @@ public class PrroRefundCheckService {
             String originalFiscalDocumentId,String operationStatus) {}
     private record RefundSource(long refundTransactionId,BigDecimal amount,long customerId,long branchNo,
             long sourceTransactionId,long cashAccountId,String accountKind,String paymentInstrument,
-            long originalOperationId,long deviceId,String originalFiscalDocumentId,String originalStatus,
-            long branchNoFromDevice,String rroFn) {
-        long branchNo(){return branchNoFromDevice;}
-    }
+            long originalOperationId,long deviceId,String originalFiscalDocumentId,String originalStatus,String rroFn) {}
     private record Device(long id,String rroFn,String activeShiftKey,String activeSignerKeyId) {}
     private record PaymentIdentity(PrroXmlDocumentBuilder.PaymentType type,String name) {}
 }
