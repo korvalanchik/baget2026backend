@@ -347,10 +347,14 @@ public class WorkshopService {
         BigDecimal availableForSettlement=available.subtract(retained).max(BigDecimal.ZERO);
         var sources=advanceSources(customerId,orderNo,productId,availableForSettlement);
         boolean hasPrior=db.queryForObject("SELECT COUNT(*) FROM product_stop_financial_settlements WHERE product_id=?",Long.class,productId)>0;
-        return Map.of("orderNo",orderNo,"productId",productId,"customerId",customerId,"availableAdvance",available,
-                "alreadyRetainedForOtherProducts",retained,"availableForSettlement",availableForSettlement,
-                "sources",sources,"hasPriorSettlements",hasPrior,"canRecordNoPayment",sources.isEmpty()&&!hasPrior,
-                "cashRefundAccounts",cash.refundAccountOptions(auth,true),"nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
+        var result=new LinkedHashMap<String,Object>();
+        result.put("orderNo",orderNo); result.put("productId",productId); result.put("customerId",customerId);
+        result.put("availableAdvance",available); result.put("alreadyRetainedForOtherProducts",retained);
+        result.put("availableForSettlement",availableForSettlement); result.put("sources",sources);
+        result.put("hasPriorSettlements",hasPrior); result.put("canRecordNoPayment",sources.isEmpty()&&!hasPrior);
+        result.put("cashRefundAccounts",cash.refundAccountOptions(auth,true));
+        result.put("nonCashRefundAccounts",cash.refundAccountOptions(auth,false));
+        return result;
     }
 
     public List<Map<String,Object>> pendingStopRequests(Authentication auth) {
