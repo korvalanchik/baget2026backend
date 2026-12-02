@@ -138,7 +138,7 @@ public class PrroRefundCheckService {
         var header=new PrroXmlDocumentBuilder.PacketHeader(device.rroFn(),taxpayerNumber,device.rroFn(),operation.id(),timestamp);
         BigDecimal amount=source.amount().setScale(2,java.math.RoundingMode.UNNECESSARY);
         var check=new PrroXmlDocumentBuilder.CheckDocument(header,PrroXmlDocumentBuilder.ReceiptType.RETURN,
-                List.of(new PrroXmlDocumentBuilder.SaleItem(1,null,"Аванс клієнта",amount,BigDecimal.ONE,null,properties.getTaxCode(),null)),
+                List.of(new PrroXmlDocumentBuilder.SaleItem(1,null,source.documentLabel(),amount,BigDecimal.ONE,null,properties.getTaxCode(),null)),
                 List.of(new PrroXmlDocumentBuilder.Payment(2,payment.type(),payment.name(),amount)),
                 new PrroXmlDocumentBuilder.ReceiptClosing(3,operation.localNumber(),amount,amount,null,
                         List.of(new PrroXmlDocumentBuilder.TaxBreakdown(properties.getTaxCode(),null,null,null,null,null,null))));
@@ -162,16 +162,16 @@ public class PrroRefundCheckService {
     @Transactional(readOnly=true)
     public List<RecentRefund> recent(long branchNo,Authentication authentication) {
         var user=access.requireOperationalUser(authentication); access.requireBranchAccess(user,branchNo);
-        return db.query("SELECT fs.refund_transaction_id,p.order_no,p.client_product_id,ABS(refund.amount) AS amount,original.fiscal_document_id AS originalFiscalDocumentId,COALESCE(ret.status,'NOT_PREPARED') AS operationStatus FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN order_products p ON p.id=fs.product_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type','ADVANCE')) JOIN prro_payment_operation_links originalLink ON originalLink.payment_request_key=pr.request_key JOIN prro_operations original ON original.id=originalLink.operation_id JOIN prro_devices d ON d.id=original.device_id LEFT JOIN prro_refund_operation_links refundLink ON refundLink.refund_transaction_id=refund.id LEFT JOIN prro_operations ret ON ret.id=refundLink.operation_id WHERE fs.decision='REFUND' AND fs.requires_prro=1 AND fs.prro_status<>'FISCALIZED' AND d.branch_no=? ORDER BY fs.created_at DESC LIMIT 40",
+        return db.query("SELECT fs.refund_transaction_id,p.order_no,p.client_product_id,ABS(refund.amount) AS amount,original.fiscal_document_id AS originalFiscalDocumentId,COALESCE(ret.status,'NOT_PREPARED') AS operationStatus FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN order_products p ON p.id=fs.product_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type',source.type)) JOIN prro_payment_operation_links originalLink ON originalLink.payment_request_key=pr.request_key JOIN prro_operations original ON original.id=originalLink.operation_id JOIN prro_devices d ON d.id=original.device_id LEFT JOIN prro_refund_operation_links refundLink ON refundLink.refund_transaction_id=refund.id LEFT JOIN prro_operations ret ON ret.id=refundLink.operation_id WHERE fs.decision='REFUND' AND fs.requires_prro=1 AND fs.prro_status<>'FISCALIZED' AND d.branch_no=? ORDER BY fs.created_at DESC LIMIT 40",
                 (rs,n)->new RecentRefund(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getBigDecimal(4),rs.getString(5),rs.getString(6)),branchNo);
     }
 
     private RefundSource source(long refundTransactionId) {
-        var rows=db.query("SELECT refund.id AS refund_id,ABS(refund.amount) AS amount,refund.customer_id,d.branch_no AS branchNo,fs.source_transaction_id,fs.cash_account_id,a.kind AS account_kind,COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),''),fs.payment_instrument,'') AS payment_instrument,po.id AS original_operation_id,po.device_id AS original_device_id,po.fiscal_document_id AS original_fiscal_document_id,po.status AS original_status,d.rro_fn FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN cash_accounts a ON a.id=fs.cash_account_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type','ADVANCE')) JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key JOIN prro_operations po ON po.id=pl.operation_id JOIN prro_devices d ON d.id=po.device_id WHERE refund.id=? AND fs.decision='REFUND' AND fs.requires_prro=1",
+        var rows=db.query("SELECT refund.id AS refund_id,ABS(refund.amount) AS amount,refund.customer_id,d.branch_no AS branchNo,fs.source_transaction_id,fs.cash_account_id,a.kind AS account_kind,COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(pr.payload,'$.paymentInstrument')),''),fs.payment_instrument,'') AS payment_instrument,po.id AS original_operation_id,po.device_id AS original_device_id,po.fiscal_document_id AS original_fiscal_document_id,po.status AS original_status,d.rro_fn,CASE WHEN source.type='ADVANCE' THEN 'Аванс клієнта' ELSE CONCAT('Оплата рахунку №',i.invoice_no) END AS document_label FROM product_stop_financial_settlements fs JOIN customer_transactions refund ON refund.id=fs.refund_transaction_id JOIN customer_transactions source ON source.id=fs.source_transaction_id JOIN cash_accounts a ON a.id=fs.cash_account_id LEFT JOIN invoices i ON i.id=fs.invoice_id JOIN customer_payment_requests pr ON JSON_CONTAINS(pr.result,JSON_OBJECT('id',source.id,'type',source.type)) JOIN prro_payment_operation_links pl ON pl.payment_request_key=pr.request_key JOIN prro_operations po ON po.id=pl.operation_id JOIN prro_devices d ON d.id=po.device_id WHERE refund.id=? AND fs.decision='REFUND' AND fs.requires_prro=1",
                 (rs,n)->new RefundSource(rs.getLong("refund_id"),rs.getBigDecimal("amount"),rs.getLong("customer_id"),
                         rs.getLong("branchNo"),rs.getLong("source_transaction_id"),rs.getLong("cash_account_id"),
                         rs.getString("account_kind"),rs.getString("payment_instrument"),rs.getLong("original_operation_id"),
-                        rs.getLong("original_device_id"),rs.getString("original_fiscal_document_id"),rs.getString("original_status"),rs.getString("rro_fn")),refundTransactionId);
+                        rs.getLong("original_device_id"),rs.getString("original_fiscal_document_id"),rs.getString("original_status"),rs.getString("rro_fn"),rs.getString("document_label")),refundTransactionId);
         if(rows.size()!=1) throw conflict("Не знайдено однозначного фіскалізованого початкового надходження для повернення.");
         return rows.get(0);
     }
@@ -213,7 +213,7 @@ public class PrroRefundCheckService {
 
     public record PrepareRequest(@Positive long branchNo,@NotBlank @Size(max=32) String fiscalNumber,
             @NotBlank @Size(max=100000) String rroSignatureBase64,@NotBlank @Size(max=128) String signerKeyId,
-            @jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER") String paymentInstrument) {}
+            @jakarta.validation.constraints.Pattern(regexp="CARD_POS|INTERNET_ACQUIRING|QR_TRANSFER|BANK_TRANSFER") String paymentInstrument) {}
     public record PreparationResult(long operationId,String shiftKey,long deviceId,String fiscalNumber,int localNumber,
             String signerKeyId,String status,long dateTime,String signingInputBase64,String signingInputSha256,String previousDocumentSha256) {}
     public record OperationStatus(long refundTransactionId,Long operationId,String status,String fiscalDocumentId,String message) {}
@@ -221,7 +221,7 @@ public class PrroRefundCheckService {
             String originalFiscalDocumentId,String operationStatus) {}
     private record RefundSource(long refundTransactionId,BigDecimal amount,long customerId,long branchNo,
             long sourceTransactionId,long cashAccountId,String accountKind,String paymentInstrument,
-            long originalOperationId,long deviceId,String originalFiscalDocumentId,String originalStatus,String rroFn) {}
+            long originalOperationId,long deviceId,String originalFiscalDocumentId,String originalStatus,String rroFn,String documentLabel) {}
     private record Device(long id,String rroFn,String activeShiftKey,String activeSignerKeyId) {}
     private record PaymentIdentity(PrroXmlDocumentBuilder.PaymentType type,String name) {}
 }
