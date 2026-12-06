@@ -10,6 +10,7 @@ import com.example.baget.parts.PartsRepository;
 import com.example.baget.parts.UnitType;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 
@@ -53,9 +54,14 @@ public class PaspartuWorkComposer {
 
     private ProductPreviewResponse.Line line(String operation, int units, ProductPreviewRequest request,
                                               Authentication auth) {
-        Long partNo = jdbc.queryForObject(
-                "SELECT part_no FROM paspartu_work_operations WHERE operation_code = ?",
-                Long.class, operation);
+        Long partNo;
+        try {
+            partNo = jdbc.queryForObject(
+                    "SELECT part_no FROM paspartu_work_operations WHERE operation_code = ?",
+                    Long.class, operation);
+        } catch (EmptyResultDataAccessException ex) {
+            throw missingOperation(operation);
+        }
         if (partNo == null) throw missingOperation(operation);
         Parts part = parts.findById(partNo).orElseThrow(() -> missingOperation(operation));
         if (part.getPartKind() != PartKind.WORK || part.getUnitType() != UnitType.PIECE
