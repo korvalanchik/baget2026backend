@@ -22,14 +22,14 @@ public class PaspartuArticleService {
     public record Article(long id, long partNo, String articleCode, String name, boolean active, int sortOrder) {}
     public record Request(Long partNo, String articleCode, String name, Boolean active, Integer sortOrder) {}
 
-    public List<Article> active(Long partNo) {
+    public List<Article> forPart(Long partNo) {
         if (partNo == null || !PASPARTU_PARTS.contains(partNo)) {
             throw bad("Оберіть тип паспарту");
         }
         return db.query("""
             SELECT id, part_no, article_code, name, active, sort_order
               FROM paspartu_articles
-             WHERE part_no=? AND active=1
+             WHERE part_no=?
              ORDER BY sort_order, article_code, id
             """, (rs, n) -> map(rs), partNo);
     }
