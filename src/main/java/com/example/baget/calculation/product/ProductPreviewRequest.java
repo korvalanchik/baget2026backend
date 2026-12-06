@@ -26,9 +26,22 @@ public record ProductPreviewRequest(
         @Size(max=50) List<@NotNull @Valid SheetSelection> mats,
         Boolean antiFrame, Boolean includeUnderframeFasteners, Boolean includeMirrorGlue, Boolean mirrorProduct,
         @Min(0) @Max(10000) Integer matWindowCount,
-        @Min(0) @Max(10000) Integer ovalMatWindowCount
+        @Min(0) @Max(10000) Integer ovalMatWindowCount,
+        MaterialSource frameSource
 ) {
     public enum ProductType { MIRROR_IN_FRAME, UNDERFRAME, FRAMED_ARTWORK, UNFRAMED_ARTWORK }
+
+    // Compatibility with the previous canonical request including passepartout window counts.
+    public ProductPreviewRequest(ProductType type, BigDecimal width, BigDecimal height, Integer quantity,
+            Long frame, Long mirror, Long underframe, Long backing, SuspensionSelection suspension,
+            Long glass, Integer glassLayers, Integer backingLayers, Long mat, Integer matLayers,
+            MatMargins margins, List<SheetSelection> glasses, List<SheetSelection> backings,
+            List<SheetSelection> mats, Boolean antiFrame, Boolean includeUnderframeFasteners,
+            Boolean includeMirrorGlue, Boolean mirrorProduct, Integer matWindowCount, Integer ovalMatWindowCount) {
+        this(type,width,height,quantity,frame,mirror,underframe,backing,suspension,glass,glassLayers,
+                backingLayers,mat,matLayers,margins,glasses,backings,mats,antiFrame,includeUnderframeFasteners,
+                includeMirrorGlue,mirrorProduct,matWindowCount,ovalMatWindowCount,null);
+    }
 
     // Compatibility with callers compiled against the previous 22-component request.
     public ProductPreviewRequest(ProductType type, BigDecimal width, BigDecimal height, Integer quantity,
