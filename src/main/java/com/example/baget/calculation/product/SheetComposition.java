@@ -65,6 +65,9 @@ public final class SheetComposition {
             throw bad("INVALID_PASPARTU_WINDOW_COUNTS", "Кількість овальних вікон не може перевищувати загальну кількість вікон");
         if (mats(r).isEmpty() && (windows > 0 || ovalWindows > 0))
             throw bad("PASPARTU_WINDOWS_WITHOUT_MAT", "Кількість вікон можна задати лише для виробу з паспарту");
+        if (windows == 0 && mats(r).stream().anyMatch(SheetSelection::customerSupplied))
+            throw bad("CUSTOMER_PASPARTU_WORK_REQUIRED",
+                    "Для паспарту замовника потрібно задати кількість вікон, щоб розрахувати роботу з вирізання");
         long layers = mats(r).stream().mapToLong(SheetSelection::quantityPerProduct).sum();
         if ((long) windows * layers > 10000L)
             throw bad("PASPARTU_WINDOW_COUNT_TOO_LARGE", "Загальна кількість вирізів на виріб з урахуванням шарів не може перевищувати 10000");
