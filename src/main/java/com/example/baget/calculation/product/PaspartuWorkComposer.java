@@ -1,0 +1,76 @@
+package com.example.baget.calculation.product;
+
+import com.example.baget.calculation.preview.MaterialPreviewRequest;
+import com.example.baget.calculation.preview.MaterialPreviewService;
+import com.example.baget.calculation.preview.PreviewException;
+import com.example.baget.parts.CalculationMethod;
+import com.example.baget.parts.PartKind;
+import com.example.baget.parts.Parts;
+import com.example.baget.parts.PartsRepository;
+import com.example.baget.parts.UnitType;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** Adds separately priced cutting operations for all passepartout layers in one product. */
+@Component
+public class PaspartuWorkComposer {
+    private static final Map<String, String> ROLES = Map.of(
+            "STANDARD_CUT", "PASPARTU_STANDARD_CUT",
+            "OVAL_CUT", "PASPARTU_OVAL_CUT");
+
+    private final JdbcTemplate jdbc;
+    private final PartsRepository parts;
+    private final MaterialPreviewService materials;
+
+    public PaspartuWorkComposer(JdbcTemplate jdbc, PartsRepository parts, MaterialPreviewService materials) {
+        this.jdbc = jdbc;
+        this.parts = parts;
+        this.materials = materials;
+    }
+
+    public List<ProductPreviewResponse.Line> compose(ProductPreviewRequest request, Authentication auth) {
+        int windows = request.matWindowCount() == null ? 0 : request.matWindowCount();
+        int oval = request.ovalMatWindowCount() == null ? 0 : request.ovalMatWindowCount();
+        if (windows == 0) return List.of();
+
+        int layers = SheetComposition.mats(request).stream()
+                .mapToInt(SheetSelection::quantityPerProduct).sum();
+        if (layers == 0) return List.of();
+
+        int standardUnits = Math.multiplyExact(windows - oval, layers);
+        int ovalUnits = Math.multiplyExact(oval, layers);
+        var lines = new ArrayList<ProductPreviewResponse.Line>(2);
+        if (standardUnits > 0) lines.add(line("STANDARD_CUT", standardUnits, request, auth));
+        if (ovalUnits > 0) lines.add(line("OVAL_CUT", ovalUnits, request, auth));
+        return List.copyOf(lines);
+    }
+
+    private ProductPreviewResponse.Line line(String operation, int units, ProductPreviewRequest request,
+                                              Authentication auth) {
+        Long partNo = jdbc.queryForObject(
+                "SELECT part_no FROM paspartu_work_operations WHERE operation_code = ?",
+                Long.class, operation);
+        if (partNo == null) throw missingOperation(operation);
+        Parts part = parts.findById(partNo).orElseThrow(() -> missingOperation(operation));
+        if (part.getPartKind() != PartKind.WORK || part.getUnitType() != UnitType.PIECE
+                || part.getCalculationMethod() != CalculationMethod.QUANTITY
+                || part.getCalculationParams() == null || !part.getCalculationParams().isEmpty()) {
+            throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_PASPARTU_WORK_SETTINGS",
+                    "Робота вирізання паспарту не налаштована коректно: " + operation);
+        }
+        var calculation = materials.preview(new MaterialPreviewRequest(
+                partNo, null, null, request.productQuantity(), units), auth);
+        return new ProductPreviewResponse.Line(ROLES.get(operation), "PASPARTU_WINDOW_COUNT", calculation);
+    }
+
+    private static PreviewException missingOperation(String operation) {
+        return new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "PASPARTU_WORK_NOT_CONFIGURED",
+                "Не налаштована операція вирізання паспарту: " + operation);
+    }
+}

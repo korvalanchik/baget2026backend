@@ -55,7 +55,7 @@ class ProductPreviewTest {
         var prices = new PartPriceResolver();
         var materials = new MaterialPreviewService(repository, new MaterialConsumptionService(), prices, factory.getValidator());
         service = new ProductPreviewService(rule, repository, materials, prices, factory.getValidator(),
-                mock(UnderframePreviewComposer.class), mock(MirrorAccessoriesComposer.class));
+                mock(UnderframePreviewComposer.class), mock(MirrorAccessoriesComposer.class), mock(PaspartuWorkComposer.class));
     }
     @AfterEach void close() { factory.close(); }
 

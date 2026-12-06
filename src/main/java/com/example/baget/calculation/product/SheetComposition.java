@@ -55,6 +55,15 @@ public final class SheetComposition {
         validateGroup(r.glass(), r.glassPartNo(), r.glassLayers(), glass(r), GLASS, "UNSUPPORTED_SHEET_PART");
         validateGroup(r.backings(), r.backingPartNo(), r.backingLayers(), backings(r), BACKINGS, "UNSUPPORTED_BACKING_PART");
         validateGroup(r.mats(), r.matPartNo(), r.matLayers(), mats(r), MATS, "UNSUPPORTED_SHEET_PART");
+        int windows = r.matWindowCount() == null ? 0 : r.matWindowCount();
+        int ovalWindows = r.ovalMatWindowCount() == null ? 0 : r.ovalMatWindowCount();
+        if (ovalWindows > windows)
+            throw bad("INVALID_PASPARTU_WINDOW_COUNTS", "Кількість овальних вікон не може перевищувати загальну кількість вікон");
+        if (mats(r).isEmpty() && (windows > 0 || ovalWindows > 0))
+            throw bad("PASPARTU_WINDOWS_WITHOUT_MAT", "Кількість вікон можна задати лише для виробу з паспарту");
+        long layers = mats(r).stream().mapToLong(SheetSelection::quantityPerProduct).sum();
+        if ((long) windows * layers > 10000L)
+            throw bad("PASPARTU_WINDOW_COUNT_TOO_LARGE", "Загальна кількість вирізів на виріб з урахуванням шарів не може перевищувати 10000");
         if ((r.glassLayers() != null && r.glassPartNo() == null)
                 || (r.backingLayers() != null && r.backingPartNo() == null)
                 || (r.matLayers() != null && r.matPartNo() == null)
