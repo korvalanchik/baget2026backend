@@ -73,6 +73,51 @@ public class CalculatedOrderService {
         }
         if(count>50) throw bad("Кошторис може містити до 50 складових");
     }
+    private void validatePaspartuArticles(CalculatedOrderRequest request, Long existingOrderNo) {
+        for (var product : request.products()) {
+            JsonNode mats = product.form().path("mats");
+            if (!mats.isArray()) continue;
+            JsonNode previousMats = null;
+            if (existingOrderNo != null) {
+                var previous = db.queryForList("""
+                    SELECT configuration FROM order_products
+                     WHERE order_no=? AND client_product_id=? AND active=1
+                    """, existingOrderNo, product.clientProductId());
+                if (!previous.isEmpty()) {
+                    Object raw = previous.get(0).get("configuration");
+                    JsonNode configuration = decode(raw instanceof byte[] bytes
+                            ? new String(bytes, StandardCharsets.UTF_8) : Objects.toString(raw, null));
+                    previousMats = configuration.path("draft").path("form").path("mats");
+                }
+            }
+            for (JsonNode mat : mats) {
+                JsonNode selected = mat.get("paspartuArticleId");
+                if (selected == null || selected.isNull() || selected.asLong(0) <= 0) continue;
+                long articleId = selected.asLong();
+                long partNo = mat.path("partNo").asLong(-1);
+                var rows = db.query("""
+                    SELECT part_no, active FROM paspartu_articles WHERE id=?
+                    """, (rs, n) -> new Object[] { rs.getLong("part_no"), rs.getBoolean("active") }, articleId);
+                if (rows.isEmpty() || ((Number) rows.get(0)[0]).longValue() != partNo) {
+                    throw bad("Вибраний артикул не належить цьому типу паспарту");
+                }
+                boolean active = (Boolean) rows.get(0)[1];
+                if (!active) {
+                    boolean alreadySelected = false;
+                    if (previousMats != null && previousMats.isArray()) {
+                        for (JsonNode previousMat : previousMats) {
+                            if (previousMat.path("partNo").asLong(-1) == partNo
+                                    && previousMat.path("paspartuArticleId").asLong(0) == articleId) {
+                                alreadySelected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!alreadySelected) throw bad("Неактивний артикул не можна вибрати для нового складу виробу");
+                }
+            }
+        }
+    }
     private record Priced(CalculatedOrderRequest.Product draft,EstimatePreviewResponse result) {}
     private List<Priced> price(CalculatedOrderRequest r,Authentication auth,String mode) {
         auth=commercial.pricing(auth,mode);
@@ -86,7 +131,7 @@ public class CalculatedOrderService {
         return list;
     }
     public View create(CalculatedOrderRequest r,Authentication auth) {
-        validate(r);var user=access(auth,r.branchName());
+        validate(r);validatePaspartuArticles(r,null);var user=access(auth,r.branchName());
         // Shared with the legacy number allocator; serializes concurrent retry keys as well.
         long counter=db.queryForObject("SELECT last_temp_order_no FROM temp_order_counter WHERE id=1 FOR UPDATE",Long.class);
         var previous=db.queryForList("SELECT OrderNo,calculation_request_hash FROM orders WHERE calculation_request_key=? FOR UPDATE",r.requestKey());
@@ -125,7 +170,7 @@ public class CalculatedOrderService {
         long id=customers.create(dto);em.flush();return id;
     }
     public View update(long orderNo,CalculatedOrderRequest r,Authentication auth) {
-        validate(r);var old=lock(orderNo,auth);editable(orderNo,old,r.expectedRevision());
+        validate(r);var old=lock(orderNo,auth);editable(orderNo,old,r.expectedRevision());validatePaspartuArticles(r,orderNo);
         if(!old.branchName().equals(r.branchName()) || !Objects.equals(r.custNo(),old.custNo()))
             throw bad("Під час редагування конфігурації клієнт і філія залишаються незмінними");
         var actor=access(auth,r.branchName());
