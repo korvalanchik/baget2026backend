@@ -62,7 +62,8 @@ class UnderframePreviewTest {
         var materials = new MaterialPreviewService(repository, new MaterialConsumptionService(), prices, factory.getValidator());
         var composer = new UnderframePreviewComposer(repository, materials, prices, new UnderframeCrossbarService(28030), org.mockito.Mockito.mock(com.example.baget.calculation.suspension.SuspensionPreviewService.class));
         service = new ProductPreviewService(new MirrorFrameRule(27760, 28540), repository,
-                materials, prices, factory.getValidator(), composer, mock(MirrorAccessoriesComposer.class));
+                materials, prices, factory.getValidator(), composer, mock(MirrorAccessoriesComposer.class),
+                mock(PaspartuWorkComposer.class));
         var builder = new Jackson2ObjectMapperBuilder();
         new JacksonConfig().jacksonCustomizer().customize(builder);
         mvc = MockMvcBuilders.standaloneSetup(new ProductPreviewController(service))

@@ -18,10 +18,12 @@ public class ProductPreviewService {
     private final Validator validator;
     private final UnderframePreviewComposer underframes;
     private final MirrorAccessoriesComposer accessories;
+    private final PaspartuWorkComposer paspartuWork;
 
     public ProductPreviewService(MirrorFrameRule rule, PartsRepository parts,
             MaterialPreviewService materials, PartPriceResolver prices, Validator validator,
-            UnderframePreviewComposer underframes, MirrorAccessoriesComposer accessories) {
+            UnderframePreviewComposer underframes, MirrorAccessoriesComposer accessories,
+            PaspartuWorkComposer paspartuWork) {
         this.rule = rule;
         this.parts = parts;
         this.materials = materials;
@@ -29,6 +31,7 @@ public class ProductPreviewService {
         this.validator = validator;
         this.underframes = underframes;
         this.accessories = accessories;
+        this.paspartuWork = paspartuWork;
     }
 
     @Transactional(readOnly = true)
@@ -54,6 +57,7 @@ public class ProductPreviewService {
         }
         if (request.productType() == ProductPreviewRequest.ProductType.FRAMED_ARTWORK) {
             var lines = SheetComposition.compose(request, parts, materials, rule, auth);
+            lines.addAll(paspartuWork.compose(request, auth));
             if (!SheetComposition.backings(request).isEmpty() || request.suspension() != null)
                 lines.addAll(accessories.compose(request, auth));
             SheetComposition.addFasteners(request,lines,parts,materials,auth);
@@ -61,6 +65,7 @@ public class ProductPreviewService {
         }
         if (request.productType() == ProductPreviewRequest.ProductType.UNFRAMED_ARTWORK) {
             var lines=new ArrayList<>(SheetComposition.composeUnframed(request, parts, materials, rule, auth));
+            lines.addAll(paspartuWork.compose(request, auth));
             if(request.suspension()!=null) {
                 var choice=request.suspension();
                 if(choice.includePozzi() || Boolean.TRUE.equals(choice.includeCord()))
