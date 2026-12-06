@@ -53,6 +53,12 @@ public class UnderframePreviewComposer {
             var main = materials.preview(new MaterialPreviewRequest(request.underframePartNo(), request.widthMm(),
                     request.heightMm(), request.productQuantity(), 1), auth);
             lines.add(new ProductPreviewResponse.Line("UNDERFRAME", "SELECTED", main));
+        } else {
+            try {
+                crossbars.validateUnderframe(underframe);
+            } catch (IllegalArgumentException ex) {
+                throw error("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", ex.getMessage());
+            }
         }
 
         if(request.suspension()!=null){
