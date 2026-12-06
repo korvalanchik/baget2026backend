@@ -110,6 +110,17 @@ class MountingPreviewTest {
         eq("287", r.total());
         verify(repository, never()).findById(27980L);
     }
+    @Test void customerUnderframeIsNotPricedAndStretchWorkRemains() {
+        var request = new MountingPreviewRequest(MountingType.UNDERFRAME, n("600"), n("800"), 1,
+                CanvasType.PRINT, null, 29720L, null, MaterialSource.CUSTOMER);
+        var r = service.preview(request, auth("ROLE_LEVEL2"));
+        assertEquals(List.of(5140L), r.lines().stream().map(l -> l.calculation().partNo()).toList());
+        eq("2.8", r.lines().get(0).calculation().totalConsumption());
+        eq("56", r.total());
+        verify(repository, never()).findById(28030L);
+        verify(repository, never()).findById(27980L);
+    }
+
     @Test void noMountingMeansNoMarginEvenForPrint() {
         var request = new MountingPreviewRequest(MountingType.NONE, n("600.1"), n("800.1"), 1, CanvasType.PRINT, 27980L, null);
         var r = service.preview(request, auth("ROLE_LEVEL2"));
