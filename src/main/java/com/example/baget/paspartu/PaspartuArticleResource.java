@@ -30,7 +30,7 @@ public class PaspartuArticleResource {
 
     @GetMapping("/paspartu-articles")
     public List<PaspartuArticleService.Article> active(@RequestParam Long partNo) {
-        return service.active(partNo);
+        return service.forPart(partNo);
     }
 
     @GetMapping("/admin/paspartu-articles")
