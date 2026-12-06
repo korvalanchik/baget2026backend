@@ -58,14 +58,13 @@ public class PaspartuArticleService {
     }
 
     @Transactional
-    public Article update(long id, Request request) {
-        validate(request);
+    public Article update(long id, Boolean active, Integer sortOrder) {
+        if (active == null || sortOrder == null) {
+            throw bad("Вкажіть активність і порядок сортування");
+        }
         if (db.update("""
-            UPDATE paspartu_articles
-               SET part_no=?, article_code=?, name=?, active=?, sort_order=?
-             WHERE id=?
-            """, request.partNo(), request.articleCode().trim(), request.name().trim(),
-                request.active(), request.sortOrder(), id) == 0) {
+            UPDATE paspartu_articles SET active=?, sort_order=? WHERE id=?
+            """, active, sortOrder, id) == 0) {
             throw new PreviewException(HttpStatus.NOT_FOUND, "PASPARTU_ARTICLE_NOT_FOUND", "Артикул паспарту не знайдено");
         }
         return find(id);
