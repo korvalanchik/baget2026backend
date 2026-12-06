@@ -4,6 +4,7 @@ import com.example.baget.calculation.preview.PreviewException;
 import com.example.baget.users.UsersRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.http.HttpStatus;
@@ -67,7 +68,7 @@ public class WorkshopService {
                 rs.getLong("production_revision"),rs.getBigDecimal("measured_width_mm"),rs.getBigDecimal("measured_height_mm"),
                 rs.getString("workshop_note"),rs.getString("assigned_master"),rs.getObject("accepted_at",LocalDateTime.class),
                 rs.getObject("completed_at",LocalDateTime.class),rs.getBoolean("production_confirmed"),rs.getBigDecimal("actual_total"),
-                rs.getObject("confirmed_revision",Long.class),decode(rs.getString("confirmed_calculation")),decode(rs.getString("configuration")),
+                rs.getObject("confirmed_revision",Long.class),decode(rs.getString("confirmed_calculation")),enrichConfiguration(decode(rs.getString("configuration"))),
                 lines.stream().filter(l->l.productId()==pid).toList(),events(pid),reworks.view(id,pid),
                 productionStarted(pid),financialSettled(pid),financialSettlement(pid),financialSettlements(pid));
         },id);
@@ -657,6 +658,30 @@ public class WorkshopService {
         var snapshot=new Confirmation(1,pid,p.revision(),p.widthMm(),p.heightMm(),p.configuration(),p.lines(),p.total(),auth.getName());
         db.update("INSERT INTO product_production_events(order_product_id,revision,action,actor,note,snapshot) VALUES(?,?,?,?,?,?)",
             pid,p.revision(),action,auth.getName(),note,encode(snapshot));
+    }
+    private JsonNode enrichConfiguration(JsonNode configuration) {
+        if (configuration == null || !configuration.isObject()) return configuration;
+        JsonNode copy = configuration.deepCopy();
+        JsonNode mats = copy.path("draft").path("form").path("mats");
+        if (!mats.isArray()) return copy;
+        for (JsonNode mat : mats) {
+            long articleId = mat.path("paspartuArticleId").asLong(0);
+            if (articleId <= 0 || !(mat instanceof ObjectNode object)) continue;
+            var rows = db.query("""
+                SELECT article_code, name, active
+                  FROM paspartu_articles
+                 WHERE id=?
+                """, (rs, n) -> new Object[] { rs.getString("article_code"), rs.getString("name"), rs.getBoolean("active") }, articleId);
+            if (!rows.isEmpty()) {
+                Object[] row = rows.get(0);
+                ObjectNode article = json.createObjectNode();
+                article.put("articleCode", (String) row[0]);
+                article.put("name", (String) row[1]);
+                article.put("active", (Boolean) row[2]);
+                object.set("paspartuArticle", article);
+            }
+        }
+        return copy;
     }
     private JsonNode decode(String value) { try { return value==null?null:json.readTree(value); } catch(Exception e) { throw new IllegalStateException("Saved workshop JSON",e); } }
     private String encode(Object value) { try { return json.writeValueAsString(value); } catch(Exception e) { throw new IllegalStateException("Workshop JSON",e); } }
