@@ -70,6 +70,34 @@ class PaspartuWorkComposerTest {
         assertEquals(new BigDecimal("3"), oval.get(0).calculation().totalConsumption());
     }
 
+    @Test void customerFrameUsesOneConfiguredManufacturingOperationPerProduct() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), eq("FRAME_MANUFACTURE"))).thenReturn(70003L);
+        work(70003L);
+        when(materials.preview(any(), eq(auth))).thenAnswer(inv -> {
+            MaterialPreviewRequest r = inv.getArgument(0);
+            return response(r.partNo(), r.unitsPerProduct(), r.productQuantity());
+        });
+        var base = request(0, 0, 1, 3);
+        var customerFrame = new ProductPreviewRequest(base.productType(), base.widthMm(), base.heightMm(),
+                base.productQuantity(), base.framePartNo(), base.mirrorPartNo(), base.underframePartNo(),
+                base.backingPartNo(), base.suspension(), base.glassPartNo(), base.glassLayers(),
+                base.backingLayers(), base.matPartNo(), base.matLayers(), base.matMargins(),
+                base.glass(), base.backings(), base.mats(), base.antiFrame(), base.includeUnderframeFasteners(),
+                base.includeMirrorGlue(), base.mirrorProduct(), base.matWindowCount(), base.ovalMatWindowCount(),
+                MaterialSource.CUSTOMER);
+        var lines = composer.composeCustomerFrame(customerFrame, auth);
+        assertEquals(1, lines.size());
+        assertEquals("CUSTOMER_FRAME_MANUFACTURE", lines.get(0).role());
+        assertEquals("CUSTOMER_MATERIAL", lines.get(0).source());
+        assertEquals(new BigDecimal("3"), lines.get(0).calculation().totalConsumption());
+    }
+
+    @Test void workshopFrameDoesNotAddCustomerManufacturingWork() {
+        var request = request(0, 0, 1, 1);
+        assertTrue(composer.composeCustomerFrame(request, auth).isEmpty());
+        verifyNoInteractions(jdbc, parts, materials);
+    }
+
     @Test void zeroWindowsDoesNotRequireConfiguredWorkOperations() {
         assertTrue(composer.compose(request(0, 0, 2, 1), auth).isEmpty());
         verifyNoInteractions(jdbc, parts, materials);
