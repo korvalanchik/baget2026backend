@@ -45,9 +45,11 @@ public class PaspartuArticleResource {
     }
 
     @PutMapping("/admin/paspartu-articles/{id}")
-    public PaspartuArticleService.Article update(@PathVariable long id, @Valid @RequestBody ArticleRequest request) {
-        return service.update(id, toRequest(request));
+    public PaspartuArticleService.Article update(@PathVariable long id, @Valid @RequestBody ArticleStatusRequest request) {
+        return service.update(id, request.active(), request.sortOrder());
     }
+
+    public record ArticleStatusRequest(@NotNull Boolean active, @NotNull Integer sortOrder) {}
 
     private PaspartuArticleService.Request toRequest(ArticleRequest r) {
         return new PaspartuArticleService.Request(r.partNo(), r.articleCode(), r.name(), r.active(), r.sortOrder());
