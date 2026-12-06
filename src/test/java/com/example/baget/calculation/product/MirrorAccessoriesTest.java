@@ -67,7 +67,7 @@ class MirrorAccessoriesTest {
         var suspensions = new SuspensionPreviewService(repository, materials, prices, validator);
         var accessories = new MirrorAccessoriesComposer(repository, materials, suspensions);
         service = new ProductPreviewService(new MirrorFrameRule(27760, 28540), repository, materials, prices,
-                validator, mock(UnderframePreviewComposer.class), accessories);
+                validator, mock(UnderframePreviewComposer.class), accessories, mock(PaspartuWorkComposer.class));
         var estimate = new EstimatePreviewService(service, mock(MountingPreviewService.class), prices, validator);
         var builder = new Jackson2ObjectMapperBuilder(); new JacksonConfig().jacksonCustomizer().customize(builder);
         mvc = MockMvcBuilders.standaloneSetup(new ProductPreviewController(service), new EstimatePreviewController(estimate))
