@@ -38,21 +38,22 @@ public class UnderframePreviewComposer {
         prices.requireAuthenticated(auth);
         var underframe = parts.findById(request.underframePartNo()).orElseThrow(() ->
                 error("COMPOSITION_PART_MISSING", "Підрамник не знайдено"));
-        UnderframeCrossbarService.CrossbarUsage usage;
-        try {
-            usage = crossbars.calculate(underframe, new CalculationContext(request.widthMm(), request.heightMm(),
-                    request.productQuantity(), BigDecimal.ONE));
-        } catch (IllegalArgumentException ex) {
-            throw error("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", ex.getMessage());
-        }
-        if (underframe.getPartNo().equals(usage.partNo())) {
-            throw error("INVALID_CROSSBAR_BINDING", "Підрамник і рейка перемички повинні бути різними позиціями");
-        }
-        var main = materials.preview(new MaterialPreviewRequest(request.underframePartNo(), request.widthMm(),
-                request.heightMm(), request.productQuantity(), 1), auth);
         var lines = new ArrayList<ProductPreviewResponse.Line>();
-        if (!customerSupplied)
+        UnderframeCrossbarService.CrossbarUsage usage = null;
+        if (!customerSupplied) {
+            try {
+                usage = crossbars.calculate(underframe, new CalculationContext(request.widthMm(), request.heightMm(),
+                        request.productQuantity(), BigDecimal.ONE));
+            } catch (IllegalArgumentException ex) {
+                throw error("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", ex.getMessage());
+            }
+            if (underframe.getPartNo().equals(usage.partNo())) {
+                throw error("INVALID_CROSSBAR_BINDING", "Підрамник і рейка перемички повинні бути різними позиціями");
+            }
+            var main = materials.preview(new MaterialPreviewRequest(request.underframePartNo(), request.widthMm(),
+                    request.heightMm(), request.productQuantity(), 1), auth);
             lines.add(new ProductPreviewResponse.Line("UNDERFRAME", "SELECTED", main));
+        }
 
         if(request.suspension()!=null){
             var choice=request.suspension();
