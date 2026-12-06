@@ -69,7 +69,8 @@ class SheetCompositionTest {
         suspensions = new SuspensionPreviewService(repository, materials, prices, validator);
         var underframes = new UnderframePreviewComposer(repository, materials, prices, new UnderframeCrossbarService(28030), suspensions);
         products = new ProductPreviewService(new MirrorFrameRule(27760,28540), repository, materials, prices,
-                validator, underframes, new MirrorAccessoriesComposer(repository,materials,suspensions));
+                validator, underframes, new MirrorAccessoriesComposer(repository,materials,suspensions),
+                mock(PaspartuWorkComposer.class));
         estimates = new EstimatePreviewService(products, new MountingPreviewService(repository,materials,prices,underframes,validator), prices, validator);
         var builder = new Jackson2ObjectMapperBuilder(); new JacksonConfig().jacksonCustomizer().customize(builder);
         mvc = MockMvcBuilders.standaloneSetup(new ProductPreviewController(products), new EstimatePreviewController(estimates),
