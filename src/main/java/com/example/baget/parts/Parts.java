@@ -26,7 +26,7 @@ public class Parts {
     @JoinColumn(name = "VendorNo", nullable = true)
     private Vendors vendor;
 
-    @Column(name = "\"description\"", length = 30)
+    @Column(name = "\"description\"", length = 60)
     private String description;
 
     @Column
