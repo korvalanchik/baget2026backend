@@ -33,10 +33,14 @@ class PaspartuWorkComposerTest {
     }
 
     private ProductPreviewRequest request(int windows, int oval, int layers, int quantity) {
+        return request(windows, oval, layers, quantity, MaterialSource.STOCK);
+    }
+
+    private ProductPreviewRequest request(int windows, int oval, int layers, int quantity, MaterialSource source) {
         return new ProductPreviewRequest(ProductPreviewRequest.ProductType.FRAMED_ARTWORK,
                 new BigDecimal("400"), new BigDecimal("600"), quantity, 29340L, null, null, null, null,
                 null, null, null, null, null, null, null, null,
-                List.of(new SheetSelection(5160L, layers)), false, false, false, false, windows, oval);
+                List.of(new SheetSelection(5160L, layers, source)), false, false, false, false, windows, oval);
     }
 
     private MaterialPreviewResponse response(long partNo, int units, int quantity) {
@@ -58,6 +62,18 @@ class PaspartuWorkComposerTest {
                 lines.stream().map(ProductPreviewResponse.Line::role).toList());
         assertEquals(new BigDecimal("16"), lines.get(0).calculation().totalConsumption());
         assertEquals(new BigDecimal("8"), lines.get(1).calculation().totalConsumption());
+    }
+
+    @Test void customerSuppliedPassepartoutStillAddsWindowCuttingWork() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), eq("STANDARD_CUT"))).thenReturn(70001L);
+        work(70001L);
+        when(materials.preview(any(), eq(auth))).thenAnswer(inv -> {
+            MaterialPreviewRequest r = inv.getArgument(0);
+            return response(r.partNo(), r.unitsPerProduct(), r.productQuantity());
+        });
+        var lines = composer.compose(request(2, 0, 2, 1, MaterialSource.CUSTOMER), auth);
+        assertEquals(List.of("PASPARTU_STANDARD_CUT"), lines.stream().map(ProductPreviewResponse.Line::role).toList());
+        assertEquals(new BigDecimal("4"), lines.get(0).calculation().totalConsumption());
     }
 
     @Test void allOvalOrAllStandardAddsOnlyApplicableOperation() {
