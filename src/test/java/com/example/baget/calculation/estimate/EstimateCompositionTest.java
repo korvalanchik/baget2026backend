@@ -49,7 +49,8 @@ class EstimateCompositionTest {
         var materials = new MaterialPreviewService(repository, new MaterialConsumptionService(), prices, validator);
         var underframes = new UnderframePreviewComposer(repository, materials, prices, new UnderframeCrossbarService(28030), org.mockito.Mockito.mock(com.example.baget.calculation.suspension.SuspensionPreviewService.class));
         var products = new ProductPreviewService(new MirrorFrameRule(27760, 28540), repository,
-                materials, prices, validator, underframes, mock(MirrorAccessoriesComposer.class));
+                materials, prices, validator, underframes, mock(MirrorAccessoriesComposer.class),
+                mock(PaspartuWorkComposer.class));
         var mountings = new MountingPreviewService(repository, materials, prices, underframes, validator);
         service = new EstimatePreviewService(products, mountings, prices, validator);
     }
