@@ -67,7 +67,7 @@ class PaspartuWorkComposerTest {
         var oval = composer.compose(request(3, 3, 1, 1), auth);
         assertEquals(1, oval.size());
         assertEquals("PASPARTU_OVAL_CUT", oval.get(0).role());
-        assertEquals(3, oval.get(0).calculation().totalConsumption());
+        assertEquals(new BigDecimal("3"), oval.get(0).calculation().totalConsumption());
     }
 
     @Test void zeroWindowsDoesNotRequireConfiguredWorkOperations() {
