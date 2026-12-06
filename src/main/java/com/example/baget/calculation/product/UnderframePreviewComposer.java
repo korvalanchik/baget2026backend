@@ -29,6 +29,12 @@ public class UnderframePreviewComposer {
     }
 
     public List<ProductPreviewResponse.Line> compose(ProductPreviewRequest request, Authentication auth) {
+        return compose(request, auth, false);
+    }
+
+    /** Customer-supplied underframes are not priced or reserved as stock; only applicable labour is retained by caller. */
+    public List<ProductPreviewResponse.Line> compose(ProductPreviewRequest request, Authentication auth,
+                                                       boolean customerSupplied) {
         prices.requireAuthenticated(auth);
         var underframe = parts.findById(request.underframePartNo()).orElseThrow(() ->
                 error("COMPOSITION_PART_MISSING", "Підрамник не знайдено"));
@@ -45,7 +51,8 @@ public class UnderframePreviewComposer {
         var main = materials.preview(new MaterialPreviewRequest(request.underframePartNo(), request.widthMm(),
                 request.heightMm(), request.productQuantity(), 1), auth);
         var lines = new ArrayList<ProductPreviewResponse.Line>();
-        lines.add(new ProductPreviewResponse.Line("UNDERFRAME", "SELECTED", main));
+        if (!customerSupplied)
+            lines.add(new ProductPreviewResponse.Line("UNDERFRAME", "SELECTED", main));
 
         if(request.suspension()!=null){
             var choice=request.suspension();
@@ -54,7 +61,7 @@ public class UnderframePreviewComposer {
             lines.addAll(result.lines());
         }
         // A small underframe neither needs a rail price nor includes a zero-value line.
-        if (usage.consumption().segmentsPerProduct().isEmpty()) return List.copyOf(lines);
+        if (customerSupplied || usage.consumption().segmentsPerProduct().isEmpty()) return List.copyOf(lines);
 
         var rail = parts.findById(usage.partNo()).orElseThrow(() ->
                 error("COMPOSITION_PART_MISSING", "Не знайдено рейку перемичок " + usage.partNo()));
