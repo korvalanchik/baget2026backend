@@ -57,6 +57,7 @@ public class ProductPreviewService {
         }
         if (request.productType() == ProductPreviewRequest.ProductType.FRAMED_ARTWORK) {
             var lines = SheetComposition.compose(request, parts, materials, rule, auth);
+            lines.addAll(paspartuWork.composeCustomerFrame(request, auth));
             lines.addAll(paspartuWork.compose(request, auth));
             if (!SheetComposition.backings(request).isEmpty() || request.suspension() != null)
                 lines.addAll(accessories.compose(request, auth));
@@ -103,6 +104,10 @@ public class ProductPreviewService {
     }
 
     private static void validateSelection(ProductPreviewRequest r) {
+        if (MaterialSource.effective(r.frameSource()) == MaterialSource.CUSTOMER
+                && r.productType() != ProductPreviewRequest.ProductType.FRAMED_ARTWORK)
+            throw new PreviewException(HttpStatus.BAD_REQUEST, "INVALID_CUSTOMER_FRAME_SOURCE",
+                    "Матеріал багету замовника підтримується для оформлення виробу в раму");
         if (Long.valueOf(33190L).equals(r.framePartNo()))
             throw new PreviewException(HttpStatus.BAD_REQUEST, "LEGACY_NO_FRAME_PART",
                     "Позиція «Без рами» не є багетом. Оберіть виріб без рами (UNFRAMED_ARTWORK).");
