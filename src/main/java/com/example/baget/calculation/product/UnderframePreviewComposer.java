@@ -64,8 +64,10 @@ public class UnderframePreviewComposer {
         // A small underframe neither needs a rail price nor includes a zero-value line.
         if (customerSupplied || usage.consumption().segmentsPerProduct().isEmpty()) return List.copyOf(lines);
 
-        var rail = parts.findById(usage.partNo()).orElseThrow(() ->
-                error("COMPOSITION_PART_MISSING", "Не знайдено рейку перемичок " + usage.partNo()));
+        var railOptional = parts.findById(usage.partNo());
+        if (railOptional.isEmpty())
+            throw error("COMPOSITION_PART_MISSING", "Не знайдено рейку перемичок " + usage.partNo());
+        var rail = railOptional.get();
         // Transitional adapter: V47 intentionally leaves rail 28030 unconfigured.
         // Trust the server-side binding, require legacy length unit, reject conflicting metadata.
         if (rail.getInQuality() == null || Double.compare(rail.getInQuality(), 2.0) != 0
