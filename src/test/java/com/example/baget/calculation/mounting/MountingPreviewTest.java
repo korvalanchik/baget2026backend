@@ -121,6 +121,14 @@ class MountingPreviewTest {
         verify(repository, never()).findById(27980L);
     }
 
+    @Test void customerUnderframeMustStillHaveValidUnderframeConfiguration() {
+        part(29720, CalculationMethod.PERIMETER, UnitType.METER, PartKind.MATERIAL, Map.of(), 82.5, 32);
+        var request = new MountingPreviewRequest(MountingType.UNDERFRAME, n("600"), n("800"), 1,
+                CanvasType.PRINT, null, 29720L, null, MaterialSource.CUSTOMER);
+        assertEquals("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", assertThrows(PreviewException.class,
+                () -> service.preview(request, auth("ROLE_LEVEL2"))).getCode());
+    }
+
     @Test void noMountingMeansNoMarginEvenForPrint() {
         var request = new MountingPreviewRequest(MountingType.NONE, n("600.1"), n("800.1"), 1, CanvasType.PRINT, 27980L, null);
         var r = service.preview(request, auth("ROLE_LEVEL2"));
