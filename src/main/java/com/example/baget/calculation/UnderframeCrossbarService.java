@@ -17,8 +17,8 @@ public class UnderframeCrossbarService {
     }
 
     /** No reads/writes to the database; the caller provides a loaded underframe. */
-    public CrossbarUsage calculate(Parts underframe, CalculationContext context) {
-        if (underframe == null || context == null
+    public void validateUnderframe(Parts underframe) {
+        if (underframe == null
                 || underframe.getPartKind() != PartKind.MATERIAL
                 || underframe.getUnitType() != UnitType.METER
                 || underframe.getCalculationMethod() != CalculationMethod.PERIMETER
@@ -26,6 +26,11 @@ public class UnderframeCrossbarService {
                 || !underframe.getCalculationParams().keySet().equals(Set.of("railWidthMm"))) {
             throw new IllegalArgumentException("Underframe must be configured with railWidthMm");
         }
+    }
+
+    public CrossbarUsage calculate(Parts underframe, CalculationContext context) {
+        if (context == null) throw new IllegalArgumentException("context is required");
+        validateUnderframe(underframe);
         return new CrossbarUsage(crossbarPartNo, calculator.calculate(context.widthMm(), context.heightMm(),
                 underframe.getCalculationParams().get("railWidthMm"), context.productQuantity()));
     }

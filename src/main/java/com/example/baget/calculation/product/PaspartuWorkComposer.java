@@ -52,6 +52,36 @@ public class PaspartuWorkComposer {
         return List.copyOf(lines);
     }
 
+    /** One frame-manufacturing operation is charged per physical product when the customer supplies the moulding. */
+    public List<ProductPreviewResponse.Line> composeCustomerFrame(ProductPreviewRequest request, Authentication auth) {
+        if (MaterialSource.effective(request.frameSource()) != MaterialSource.CUSTOMER) return List.of();
+        Long partNo;
+        try {
+            partNo = jdbc.queryForObject(
+                    "SELECT part_no FROM customer_material_work_operations WHERE operation_code = ?",
+                    Long.class, "FRAME_MANUFACTURE");
+        } catch (EmptyResultDataAccessException ex) {
+            throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "CUSTOMER_MATERIAL_WORK_NOT_CONFIGURED",
+                    "Не налаштована робота «Виготовлення рами з матеріалу замовника»");
+        }
+        if (partNo == null) throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY,
+                "CUSTOMER_MATERIAL_WORK_NOT_CONFIGURED",
+                "Не налаштована робота «Виготовлення рами з матеріалу замовника»");
+        Parts part = parts.findById(partNo).orElseThrow(() -> new PreviewException(
+                HttpStatus.UNPROCESSABLE_ENTITY, "CUSTOMER_MATERIAL_WORK_NOT_CONFIGURED",
+                "Не знайдена робота «Виготовлення рами з матеріалу замовника»"));
+        if (part.getPartKind() != PartKind.WORK || part.getUnitType() != UnitType.PIECE
+                || part.getCalculationMethod() != CalculationMethod.QUANTITY
+                || part.getCalculationParams() == null || !part.getCalculationParams().isEmpty()) {
+            throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_CUSTOMER_MATERIAL_WORK_SETTINGS",
+                    "Перевірте налаштування роботи «Виготовлення рами з матеріалу замовника»");
+        }
+        var calculation = materials.preview(new MaterialPreviewRequest(
+                partNo, null, null, request.productQuantity(), 1), auth);
+        return List.of(new ProductPreviewResponse.Line("CUSTOMER_FRAME_MANUFACTURE",
+                "CUSTOMER_MATERIAL", calculation));
+    }
+
     private ProductPreviewResponse.Line line(String operation, int units, ProductPreviewRequest request,
                                               Authentication auth) {
         Long partNo;

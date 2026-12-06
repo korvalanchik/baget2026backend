@@ -55,12 +55,19 @@ public final class SheetComposition {
         validateGroup(r.glass(), r.glassPartNo(), r.glassLayers(), glass(r), GLASS, "UNSUPPORTED_SHEET_PART");
         validateGroup(r.backings(), r.backingPartNo(), r.backingLayers(), backings(r), BACKINGS, "UNSUPPORTED_BACKING_PART");
         validateGroup(r.mats(), r.matPartNo(), r.matLayers(), mats(r), MATS, "UNSUPPORTED_SHEET_PART");
+        if (glass(r).stream().anyMatch(SheetSelection::customerSupplied)
+                || backings(r).stream().anyMatch(SheetSelection::customerSupplied))
+            throw bad("CUSTOMER_MATERIAL_WORK_NOT_SUPPORTED",
+                    "Для скла та задника ще не налаштовані окремі роботи з матеріалу замовника");
         int windows = r.matWindowCount() == null ? 0 : r.matWindowCount();
         int ovalWindows = r.ovalMatWindowCount() == null ? 0 : r.ovalMatWindowCount();
         if (ovalWindows > windows)
             throw bad("INVALID_PASPARTU_WINDOW_COUNTS", "Кількість овальних вікон не може перевищувати загальну кількість вікон");
         if (mats(r).isEmpty() && (windows > 0 || ovalWindows > 0))
             throw bad("PASPARTU_WINDOWS_WITHOUT_MAT", "Кількість вікон можна задати лише для виробу з паспарту");
+        if (windows == 0 && mats(r).stream().anyMatch(SheetSelection::customerSupplied))
+            throw bad("CUSTOMER_PASPARTU_WORK_REQUIRED",
+                    "Для паспарту замовника потрібно задати кількість вікон, щоб розрахувати роботу з вирізання");
         long layers = mats(r).stream().mapToLong(SheetSelection::quantityPerProduct).sum();
         if ((long) windows * layers > 10000L)
             throw bad("PASPARTU_WINDOW_COUNT_TOO_LARGE", "Загальна кількість вирізів на виріб з урахуванням шарів не може перевищувати 10000");
@@ -94,15 +101,19 @@ public final class SheetComposition {
         var frame = load(parts, r.framePartNo());
         if (frame.getPartKind() != PartKind.MATERIAL || frame.getCalculationMethod() != CalculationMethod.FRAME_PROFILE)
             throw settings("FRAME");
-        lines.add(new ProductPreviewResponse.Line("FRAME", "SELECTED", materials.preview(
-                new MaterialPreviewRequest(r.framePartNo(), width(r), height(r), r.productQuantity(), 1), auth)));
+        if (MaterialSource.effective(r.frameSource()) == MaterialSource.STOCK) {
+            lines.add(new ProductPreviewResponse.Line("FRAME", "SELECTED", materials.preview(
+                    new MaterialPreviewRequest(r.framePartNo(), width(r), height(r), r.productQuantity(), 1), auth)));
+        }
         for (var selection : glass(r))
             lines.add(sheet(selection.partNo() == SuspensionRules.MIRROR ? "MIRROR" : "GLASS",
                     selection.partNo(), selection.quantityPerProduct(), r, parts, materials, auth));
         if (Boolean.TRUE.equals(r.includeMirrorGlue()))
             lines.add(mirrorGlue(r, parts, materials, mirrorRule, auth));
-        for (var selection : mats(r))
-            lines.add(sheet("MAT", selection.partNo(), selection.quantityPerProduct(), r, parts, materials, auth));
+        for (var selection : mats(r)) {
+            if (!selection.customerSupplied())
+                lines.add(sheet("MAT", selection.partNo(), selection.quantityPerProduct(), r, parts, materials, auth));
+        }
         return lines;
     }
 
@@ -113,7 +124,8 @@ public final class SheetComposition {
         for (var s : glass(r)) lines.add(sheet(s.partNo() == SuspensionRules.MIRROR ? "MIRROR" : "GLASS",
                 s.partNo(), s.quantityPerProduct(), r, parts, materials, auth));
         for (var s : backings(r)) lines.add(sheet("BACKING", s.partNo(), s.quantityPerProduct(), r, parts, materials, auth));
-        for (var s : mats(r)) lines.add(sheet("MAT", s.partNo(), s.quantityPerProduct(), r, parts, materials, auth));
+        for (var s : mats(r)) if (!s.customerSupplied())
+            lines.add(sheet("MAT", s.partNo(), s.quantityPerProduct(), r, parts, materials, auth));
         if (Boolean.TRUE.equals(r.includeMirrorGlue()))
             lines.add(mirrorGlue(r, parts, materials, mirrorRule, auth));
         return List.copyOf(lines);

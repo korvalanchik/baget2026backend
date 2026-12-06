@@ -100,6 +100,24 @@ class SheetCompositionTest {
         assertTrue(r.lines().stream().allMatch(l -> l.calculation().productQuantity() == 3));
         verify(repository,never()).save(any(Parts.class)); verify(repository,never()).findById(28260L);
     }
+    @Test void customerSuppliedFrameAndPassepartoutAreNotPricedAsWorkshopMaterials() {
+        var base = grouped("400", "600", 1, List.of(), List.of(),
+                List.of(new SheetSelection(5160L, 1, MaterialSource.CUSTOMER)), margins(), null);
+        var request = new ProductPreviewRequest(base.productType(), base.widthMm(), base.heightMm(),
+                base.productQuantity(), base.framePartNo(), base.mirrorPartNo(), base.underframePartNo(),
+                base.backingPartNo(), base.suspension(), base.glassPartNo(), base.glassLayers(),
+                base.backingLayers(), base.matPartNo(), base.matLayers(), base.matMargins(),
+                base.glass(), base.backings(), base.mats(), base.antiFrame(), base.includeUnderframeFasteners(),
+                base.includeMirrorGlue(), base.mirrorProduct(), base.matWindowCount(), base.ovalMatWindowCount(),
+                MaterialSource.CUSTOMER);
+        var materials = new MaterialPreviewService(repository, new MaterialConsumptionService(),
+                new PartPriceResolver(), factory.getValidator());
+        var lines = SheetComposition.compose(request, repository, materials,
+                new MirrorFrameRule(27760, 28540), auth("ROLE_LEVEL2"));
+        assertTrue(lines.isEmpty());
+        verify(repository, never()).findById(5160L);
+    }
+
     @Test void fractionalDimensionsAreRoundedAfterAddingMarginsAndBeforeLayerMultiplication() {
         var r = products.preview(request("100.1","200.1",2,27540L,3,4460L,null,5160L,2,
                 new MatMargins(n(".2"),n(".3"),n(".4"),n(".5"))),auth("ROLE_LEVEL2"));

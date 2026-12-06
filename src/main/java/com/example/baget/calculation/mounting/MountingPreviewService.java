@@ -48,7 +48,9 @@ public class MountingPreviewService {
         if (r.mountingType() == UNDERFRAME) {
             lines.addAll(underframes.compose(new ProductPreviewRequest(
                     ProductPreviewRequest.ProductType.UNDERFRAME, r.widthMm(), r.heightMm(),
-                    r.productQuantity(), null, null, r.underframePartNo(), null, r.suspension()), auth));
+                    r.productQuantity(), null, null, r.underframePartNo(), null, r.suspension()), auth,
+                    com.example.baget.calculation.product.MaterialSource.effective(r.underframeSource())
+                            == com.example.baget.calculation.product.MaterialSource.CUSTOMER));
             long work = MountingRules.workPartNo(r.canvasType());
             configured(work, PartKind.WORK, CalculationMethod.PERIMETER, UnitType.METER, Map.of());
             lines.add(materialLine(work, "STRETCH_WORK", "UNDERFRAME_STRETCH_RULE", r, auth));

@@ -33,10 +33,14 @@ class PaspartuWorkComposerTest {
     }
 
     private ProductPreviewRequest request(int windows, int oval, int layers, int quantity) {
+        return request(windows, oval, layers, quantity, MaterialSource.STOCK);
+    }
+
+    private ProductPreviewRequest request(int windows, int oval, int layers, int quantity, MaterialSource source) {
         return new ProductPreviewRequest(ProductPreviewRequest.ProductType.FRAMED_ARTWORK,
                 new BigDecimal("400"), new BigDecimal("600"), quantity, 29340L, null, null, null, null,
                 null, null, null, null, null, null, null, null,
-                List.of(new SheetSelection(5160L, layers)), false, false, false, false, windows, oval);
+                List.of(new SheetSelection(5160L, layers, source)), false, false, false, false, windows, oval);
     }
 
     private MaterialPreviewResponse response(long partNo, int units, int quantity) {
@@ -60,6 +64,18 @@ class PaspartuWorkComposerTest {
         assertEquals(new BigDecimal("8"), lines.get(1).calculation().totalConsumption());
     }
 
+    @Test void customerSuppliedPassepartoutStillAddsWindowCuttingWork() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), eq("STANDARD_CUT"))).thenReturn(70001L);
+        work(70001L);
+        when(materials.preview(any(), eq(auth))).thenAnswer(inv -> {
+            MaterialPreviewRequest r = inv.getArgument(0);
+            return response(r.partNo(), r.unitsPerProduct(), r.productQuantity());
+        });
+        var lines = composer.compose(request(2, 0, 2, 1, MaterialSource.CUSTOMER), auth);
+        assertEquals(List.of("PASPARTU_STANDARD_CUT"), lines.stream().map(ProductPreviewResponse.Line::role).toList());
+        assertEquals(new BigDecimal("4"), lines.get(0).calculation().totalConsumption());
+    }
+
     @Test void allOvalOrAllStandardAddsOnlyApplicableOperation() {
         when(jdbc.queryForObject(anyString(), eq(Long.class), eq("OVAL_CUT"))).thenReturn(70002L);
         work(70002L);
@@ -68,6 +84,34 @@ class PaspartuWorkComposerTest {
         assertEquals(1, oval.size());
         assertEquals("PASPARTU_OVAL_CUT", oval.get(0).role());
         assertEquals(new BigDecimal("3"), oval.get(0).calculation().totalConsumption());
+    }
+
+    @Test void customerFrameUsesOneConfiguredManufacturingOperationPerProduct() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), eq("FRAME_MANUFACTURE"))).thenReturn(70003L);
+        work(70003L);
+        when(materials.preview(any(), eq(auth))).thenAnswer(inv -> {
+            MaterialPreviewRequest r = inv.getArgument(0);
+            return response(r.partNo(), r.unitsPerProduct(), r.productQuantity());
+        });
+        var base = request(0, 0, 1, 3);
+        var customerFrame = new ProductPreviewRequest(base.productType(), base.widthMm(), base.heightMm(),
+                base.productQuantity(), base.framePartNo(), base.mirrorPartNo(), base.underframePartNo(),
+                base.backingPartNo(), base.suspension(), base.glassPartNo(), base.glassLayers(),
+                base.backingLayers(), base.matPartNo(), base.matLayers(), base.matMargins(),
+                base.glass(), base.backings(), base.mats(), base.antiFrame(), base.includeUnderframeFasteners(),
+                base.includeMirrorGlue(), base.mirrorProduct(), base.matWindowCount(), base.ovalMatWindowCount(),
+                MaterialSource.CUSTOMER);
+        var lines = composer.composeCustomerFrame(customerFrame, auth);
+        assertEquals(1, lines.size());
+        assertEquals("CUSTOMER_FRAME_MANUFACTURE", lines.get(0).role());
+        assertEquals("CUSTOMER_MATERIAL", lines.get(0).source());
+        assertEquals(new BigDecimal("3"), lines.get(0).calculation().totalConsumption());
+    }
+
+    @Test void workshopFrameDoesNotAddCustomerManufacturingWork() {
+        var request = request(0, 0, 1, 1);
+        assertTrue(composer.composeCustomerFrame(request, auth).isEmpty());
+        verifyNoInteractions(jdbc, parts, materials);
     }
 
     @Test void zeroWindowsDoesNotRequireConfiguredWorkOperations() {

@@ -29,23 +29,37 @@ public class UnderframePreviewComposer {
     }
 
     public List<ProductPreviewResponse.Line> compose(ProductPreviewRequest request, Authentication auth) {
+        return compose(request, auth, false);
+    }
+
+    /** Customer-supplied underframes are not priced or reserved as stock; only applicable labour is retained by caller. */
+    public List<ProductPreviewResponse.Line> compose(ProductPreviewRequest request, Authentication auth,
+                                                       boolean customerSupplied) {
         prices.requireAuthenticated(auth);
         var underframe = parts.findById(request.underframePartNo()).orElseThrow(() ->
                 error("COMPOSITION_PART_MISSING", "Підрамник не знайдено"));
-        UnderframeCrossbarService.CrossbarUsage usage;
-        try {
-            usage = crossbars.calculate(underframe, new CalculationContext(request.widthMm(), request.heightMm(),
-                    request.productQuantity(), BigDecimal.ONE));
-        } catch (IllegalArgumentException ex) {
-            throw error("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", ex.getMessage());
-        }
-        if (underframe.getPartNo().equals(usage.partNo())) {
-            throw error("INVALID_CROSSBAR_BINDING", "Підрамник і рейка перемички повинні бути різними позиціями");
-        }
-        var main = materials.preview(new MaterialPreviewRequest(request.underframePartNo(), request.widthMm(),
-                request.heightMm(), request.productQuantity(), 1), auth);
         var lines = new ArrayList<ProductPreviewResponse.Line>();
-        lines.add(new ProductPreviewResponse.Line("UNDERFRAME", "SELECTED", main));
+        UnderframeCrossbarService.CrossbarUsage usage = null;
+        if (!customerSupplied) {
+            try {
+                usage = crossbars.calculate(underframe, new CalculationContext(request.widthMm(), request.heightMm(),
+                        request.productQuantity(), BigDecimal.ONE));
+            } catch (IllegalArgumentException ex) {
+                throw error("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", ex.getMessage());
+            }
+            if (underframe.getPartNo().equals(usage.partNo())) {
+                throw error("INVALID_CROSSBAR_BINDING", "Підрамник і рейка перемички повинні бути різними позиціями");
+            }
+            var main = materials.preview(new MaterialPreviewRequest(request.underframePartNo(), request.widthMm(),
+                    request.heightMm(), request.productQuantity(), 1), auth);
+            lines.add(new ProductPreviewResponse.Line("UNDERFRAME", "SELECTED", main));
+        } else {
+            try {
+                crossbars.validateUnderframe(underframe);
+            } catch (IllegalArgumentException ex) {
+                throw error("INVALID_UNDERFRAME_GEOMETRY_OR_SETTINGS", ex.getMessage());
+            }
+        }
 
         if(request.suspension()!=null){
             var choice=request.suspension();
@@ -54,10 +68,12 @@ public class UnderframePreviewComposer {
             lines.addAll(result.lines());
         }
         // A small underframe neither needs a rail price nor includes a zero-value line.
-        if (usage.consumption().segmentsPerProduct().isEmpty()) return List.copyOf(lines);
+        if (customerSupplied || usage.consumption().segmentsPerProduct().isEmpty()) return List.copyOf(lines);
 
-        var rail = parts.findById(usage.partNo()).orElseThrow(() ->
-                error("COMPOSITION_PART_MISSING", "Не знайдено рейку перемичок " + usage.partNo()));
+        var railOptional = parts.findById(usage.partNo());
+        if (railOptional.isEmpty())
+            throw error("COMPOSITION_PART_MISSING", "Не знайдено рейку перемичок " + usage.partNo());
+        var rail = railOptional.get();
         // Transitional adapter: V47 intentionally leaves rail 28030 unconfigured.
         // Trust the server-side binding, require legacy length unit, reject conflicting metadata.
         if (rail.getInQuality() == null || Double.compare(rail.getInQuality(), 2.0) != 0
