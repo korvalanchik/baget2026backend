@@ -30,6 +30,17 @@ public class MaterialPreviewService {
 
     @Transactional(readOnly = true)
     public MaterialPreviewResponse preview(MaterialPreviewRequest request, Authentication auth) {
+        return preview(request, auth, null);
+    }
+
+    /**
+     * selectedProfileWidthMeters is an internal server-side input used only by
+     * CUSTOMER_FRAME_MANUFACTURE. It is read from the selected frame part, never
+     * accepted from the browser.
+     */
+    @Transactional(readOnly = true)
+    public MaterialPreviewResponse preview(MaterialPreviewRequest request, Authentication auth,
+                                            BigDecimal selectedProfileWidthMeters) {
         prices.requireAuthenticated(auth);
         // Also validate callers outside HTTP (debugger, other services).
         if (request == null || !validator.validate(request).isEmpty()) {
@@ -44,7 +55,7 @@ public class MaterialPreviewService {
                     "Матеріал ще не налаштований для нового калькулятора");
         }
         switch (method) {
-            case AREA, AREA_WITH_MARGIN, PERIMETER, FRAME_PROFILE -> {
+            case AREA, AREA_WITH_MARGIN, PERIMETER, FRAME_PROFILE, CUSTOMER_FRAME_MANUFACTURE -> {
                 if (request.widthMm() == null || request.heightMm() == null) {
                     throw badRequest("Для цього алгоритму потрібні widthMm і heightMm");
                 }
@@ -54,6 +65,14 @@ public class MaterialPreviewService {
             }
             case QUANTITY, FIXED -> { }
         }
+        if (method == CalculationMethod.CUSTOMER_FRAME_MANUFACTURE) {
+            if (selectedProfileWidthMeters == null || selectedProfileWidthMeters.signum() <= 0) {
+                throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_CUSTOMER_FRAME_PROFILE_WIDTH",
+                        "Не вдалося визначити ширину вибраного багету");
+            }
+        } else if (selectedProfileWidthMeters != null) {
+            throw badRequest("Ширина профілю може передаватися лише для роботи з виготовлення рами");
+        }
         int units = request.unitsPerProduct() == null ? 1 : request.unitsPerProduct();
         if (method != CalculationMethod.QUANTITY && units != 1) {
             throw badRequest("unitsPerProduct відмінне від 1 дозволено лише для QUANTITY");
@@ -62,7 +81,7 @@ public class MaterialPreviewService {
                 request.productQuantity(), BigDecimal.valueOf(units));
         ConsumptionResult result;
         try {
-            result = consumption.calculate(part, context);
+            result = consumption.calculate(part, context, selectedProfileWidthMeters);
         } catch (IllegalArgumentException ex) {
             throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_CALCULATION_SETTINGS",
                     "Некоректні налаштування матеріалу: " + ex.getMessage());
