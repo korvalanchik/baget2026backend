@@ -112,6 +112,32 @@ class MaterialPreviewTest {
         var r = new MaterialPreviewRequest(28260L, null, null, 3, 1);
         decimal("1.01", service.preview(r, auth("ROLE_LEVEL2")).amount());
     }
+    @Test void customerFrameManufacturingUsesSelectedProfileWidthAndConfiguredRate() {
+        when(part.getPartKind()).thenReturn(PartKind.WORK);
+        when(part.getUnitType()).thenReturn(UnitType.METER);
+        when(part.getCalculationMethod()).thenReturn(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE);
+        when(part.getCalculationParams()).thenReturn(Map.of());
+        when(part.getListPrice()).thenReturn(80.0);
+        var r = new MaterialPreviewRequest(28260L, new BigDecimal("100"), new BigDecimal("150"), 1, 1);
+
+        var result = service.preview(r, auth("ROLE_LEVEL2"), new BigDecimal("0.02"));
+
+        decimal("0.7", result.consumptionPerProduct());
+        decimal("0.7", result.totalConsumption());
+        decimal("80", result.unitPrice());
+        decimal("56.00", result.amount());
+    }
+
+    @Test void customerFrameManufacturingRejectsMissingProfileWidth() {
+        when(part.getPartKind()).thenReturn(PartKind.WORK);
+        when(part.getUnitType()).thenReturn(UnitType.METER);
+        when(part.getCalculationMethod()).thenReturn(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE);
+        when(part.getCalculationParams()).thenReturn(Map.of());
+        var r = new MaterialPreviewRequest(28260L, new BigDecimal("100"), new BigDecimal("150"), 1, 1);
+        assertEquals("INVALID_CUSTOMER_FRAME_PROFILE_WIDTH", assertThrows(PreviewException.class,
+                () -> service.preview(r, auth("ROLE_LEVEL2"))).getCode());
+    }
+
     @Test void httpIgnoresClientPriceAndUsesServerPrice() throws Exception {
         mvc.perform(post("/api/calculations/material-preview")
                 .principal(auth("ROLE_LEVEL2")).contentType("application/json")
