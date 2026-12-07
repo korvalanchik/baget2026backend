@@ -14,6 +14,7 @@ import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ public class PaspartuWorkComposer {
         return List.copyOf(lines);
     }
 
-    /** One frame-manufacturing operation is charged per physical product when the customer supplies the moulding. */
+    /** Charges one dimension-based manufacturing operation for every customer-supplied physical frame. */
     public List<ProductPreviewResponse.Line> composeCustomerFrame(ProductPreviewRequest request, Authentication auth) {
         if (MaterialSource.effective(request.frameSource()) != MaterialSource.CUSTOMER) return List.of();
         Long partNo;
@@ -67,17 +68,29 @@ public class PaspartuWorkComposer {
         if (partNo == null) throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "CUSTOMER_MATERIAL_WORK_NOT_CONFIGURED",
                 "Не налаштована робота «Виготовлення рами з матеріалу замовника»");
-        Parts part = parts.findById(partNo).orElseThrow(() -> new PreviewException(
+        Parts work = parts.findById(partNo).orElseThrow(() -> new PreviewException(
                 HttpStatus.UNPROCESSABLE_ENTITY, "CUSTOMER_MATERIAL_WORK_NOT_CONFIGURED",
                 "Не знайдена робота «Виготовлення рами з матеріалу замовника»"));
-        if (part.getPartKind() != PartKind.WORK || part.getUnitType() != UnitType.PIECE
-                || part.getCalculationMethod() != CalculationMethod.QUANTITY
-                || part.getCalculationParams() == null || !part.getCalculationParams().isEmpty()) {
+        if (work.getPartKind() != PartKind.WORK || work.getUnitType() != UnitType.METER
+                || work.getCalculationMethod() != CalculationMethod.CUSTOMER_FRAME_MANUFACTURE
+                || work.getCalculationParams() == null || !work.getCalculationParams().isEmpty()) {
             throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_CUSTOMER_MATERIAL_WORK_SETTINGS",
                     "Перевірте налаштування роботи «Виготовлення рами з матеріалу замовника»");
         }
+
+        Parts frame = parts.findById(request.framePartNo()).orElseThrow(() -> new PreviewException(
+                HttpStatus.UNPROCESSABLE_ENTITY, "CUSTOMER_FRAME_PROFILE_NOT_FOUND",
+                "Не знайдений вибраний профіль багету"));
+        Double widthMeters = frame.getProfilWidth();
+        if (frame.getPartKind() != PartKind.MATERIAL || frame.getCalculationMethod() != CalculationMethod.FRAME_PROFILE
+                || widthMeters == null || !Double.isFinite(widthMeters) || widthMeters <= 0) {
+            throw new PreviewException(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_CUSTOMER_FRAME_PROFILE_WIDTH",
+                    "Для вибраного багету не налаштована коректна ширина профілю");
+        }
+
         var calculation = materials.preview(new MaterialPreviewRequest(
-                partNo, null, null, request.productQuantity(), 1), auth);
+                partNo, SheetComposition.width(request), SheetComposition.height(request),
+                request.productQuantity(), 1), auth, BigDecimal.valueOf(widthMeters));
         return List.of(new ProductPreviewResponse.Line("CUSTOMER_FRAME_MANUFACTURE",
                 "CUSTOMER_MATERIAL", calculation));
     }

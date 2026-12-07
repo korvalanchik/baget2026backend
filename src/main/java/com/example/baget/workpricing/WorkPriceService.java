@@ -27,6 +27,8 @@ public class WorkPriceService {
     private static final String COLUMNS = """
         SELECT p.PartNo AS partNo,
                p.Description AS description,
+               p.unit_type AS unitType,
+               p.calculation_method AS calculationMethod,
                CAST(p.Cost AS DECIMAL(24,2)) AS cost,
                CAST(p.ListPrice AS DECIMAL(24,2)) AS listPrice,
                CAST(p.ListPrice_1 AS DECIMAL(24,2)) AS listPrice1,

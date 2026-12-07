@@ -86,13 +86,27 @@ class PaspartuWorkComposerTest {
         assertEquals(new BigDecimal("3"), oval.get(0).calculation().totalConsumption());
     }
 
-    @Test void customerFrameUsesOneConfiguredManufacturingOperationPerProduct() {
+    @Test void customerFrameUsesDimensionFormulaAndSelectedProfileWidth() {
         when(jdbc.queryForObject(anyString(), eq(Long.class), eq("FRAME_MANUFACTURE"))).thenReturn(70003L);
-        work(70003L);
-        when(materials.preview(any(), eq(auth))).thenAnswer(inv -> {
-            MaterialPreviewRequest r = inv.getArgument(0);
-            return response(r.partNo(), r.unitsPerProduct(), r.productQuantity());
-        });
+        Parts work = mock(Parts.class);
+        when(work.getPartKind()).thenReturn(PartKind.WORK);
+        when(work.getUnitType()).thenReturn(UnitType.METER);
+        when(work.getCalculationMethod()).thenReturn(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE);
+        when(work.getCalculationParams()).thenReturn(Map.of());
+        when(parts.findById(70003L)).thenReturn(Optional.of(work));
+
+        Parts frame = mock(Parts.class);
+        when(frame.getPartKind()).thenReturn(PartKind.MATERIAL);
+        when(frame.getCalculationMethod()).thenReturn(CalculationMethod.FRAME_PROFILE);
+        when(frame.getProfilWidth()).thenReturn(0.02);
+        when(parts.findById(29340L)).thenReturn(Optional.of(frame));
+
+        when(materials.preview(any(), eq(auth), eq(new BigDecimal("0.02")))).thenReturn(
+                new MaterialPreviewResponse(70003L, "Виготовлення рами з матеріалу замовника",
+                        CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, UnitType.METER,
+                        new BigDecimal("2.2"), 3, new BigDecimal("6.6"),
+                        new BigDecimal("80"), new BigDecimal("528.00"), "UAH"));
+
         var base = request(0, 0, 1, 3);
         var customerFrame = new ProductPreviewRequest(base.productType(), base.widthMm(), base.heightMm(),
                 base.productQuantity(), base.framePartNo(), base.mirrorPartNo(), base.underframePartNo(),
@@ -105,7 +119,13 @@ class PaspartuWorkComposerTest {
         assertEquals(1, lines.size());
         assertEquals("CUSTOMER_FRAME_MANUFACTURE", lines.get(0).role());
         assertEquals("CUSTOMER_MATERIAL", lines.get(0).source());
-        assertEquals(new BigDecimal("3"), lines.get(0).calculation().totalConsumption());
+        assertEquals(new BigDecimal("6.6"), lines.get(0).calculation().totalConsumption());
+
+        var captor = org.mockito.ArgumentCaptor.forClass(MaterialPreviewRequest.class);
+        verify(materials).preview(captor.capture(), eq(auth), eq(new BigDecimal("0.02")));
+        assertEquals(new BigDecimal("400"), captor.getValue().widthMm());
+        assertEquals(new BigDecimal("600"), captor.getValue().heightMm());
+        assertEquals(3, captor.getValue().productQuantity());
     }
 
     @Test void workshopFrameDoesNotAddCustomerManufacturingWork() {

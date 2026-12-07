@@ -166,6 +166,8 @@ public class WarehouseService {
         return switch (method) {
             case AREA, AREA_WITH_MARGIN -> UnitType.SQUARE_METER;
             case PERIMETER, FRAME_PROFILE, WIDTH_PLUS_ALLOWANCE -> UnitType.METER;
+            case CUSTOMER_FRAME_MANUFACTURE -> throw conflict(
+                    "Метод CUSTOMER_FRAME_MANUFACTURE призначений лише для роботи з матеріалу замовника");
             case QUANTITY -> UnitType.PIECE;
             case FIXED -> throw conflict("Метод FIXED не використовується для матеріалів");
         };

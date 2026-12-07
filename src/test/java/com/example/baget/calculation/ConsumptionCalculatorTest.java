@@ -34,6 +34,20 @@ class ConsumptionCalculatorTest {
         equal("2.992", calc.calculate(CalculationMethod.FRAME_PROFILE, UnitType.METER,
                 n("0.0244"), Map.of(), context("600", "800", 1)).totalConsumption());
     }
+    @Test void customerFrameManufacturingUsesPerimeterPlusTenProfileWidths() {
+        var result = calc.calculate(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, UnitType.METER,
+                n("0.02"), Map.of(), context("100", "150", 2));
+        equal("0.7", result.consumptionPerProduct());
+        equal("1.4", result.totalConsumption());
+    }
+    @Test void customerFrameManufacturingRequiresPositiveProfileWidth() {
+        assertThrows(IllegalArgumentException.class, () -> calc.calculate(
+                CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, UnitType.METER,
+                null, Map.of(), context("100", "150", 1)));
+        assertThrows(IllegalArgumentException.class, () -> calc.calculate(
+                CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, UnitType.METER,
+                n("0"), Map.of(), context("100", "150", 1)));
+    }
     @Test void perimeterCeilsDimensionsLikeLegacyJs() {
         equal("2.804", calc.calculate(CalculationMethod.PERIMETER, UnitType.METER,
                 null, Map.of(), context("600.1", "800.1", 1)).totalConsumption());

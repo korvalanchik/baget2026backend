@@ -14,6 +14,7 @@ public final class ConsumptionCalculator {
     private static final BigDecimal MILLION = new BigDecimal("1000000");
     private static final BigDecimal TWO = new BigDecimal("2");
     private static final BigDecimal EIGHT = new BigDecimal("8");
+    private static final BigDecimal TEN = new BigDecimal("10");
 
     @FunctionalInterface
     private interface Formula {
@@ -39,6 +40,13 @@ public final class ConsumptionCalculator {
                     BigDecimal profileMm = nonNegative(w, "profileWidthMeters")
                             .multiply(THOUSAND).setScale(0, RoundingMode.HALF_UP);
                     return perimeter(c).add(profileMm.multiply(EIGHT).divide(THOUSAND));
+                }));
+        registry.put(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, new Strategy(UnitType.METER, Set.of(),
+                (c, w, p) -> {
+                    // Use the same whole-millimetre profile width as the frame-profile calculation.
+                    BigDecimal profileMm = positive(w, "customerFrameProfileWidthMeters")
+                            .multiply(THOUSAND).setScale(0, RoundingMode.HALF_UP);
+                    return perimeter(c).add(profileMm.multiply(TEN).divide(THOUSAND));
                 }));
         registry.put(CalculationMethod.WIDTH_PLUS_ALLOWANCE,
                 new Strategy(UnitType.METER, Set.of("allowanceMm"),
