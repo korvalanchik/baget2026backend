@@ -42,8 +42,12 @@ public final class ConsumptionCalculator {
                     return perimeter(c).add(profileMm.multiply(EIGHT).divide(THOUSAND));
                 }));
         registry.put(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, new Strategy(UnitType.METER, Set.of(),
-                (c, w, p) -> perimeter(c).add(
-                        positive(w, "customerFrameProfileWidthMeters").multiply(TEN))));
+                (c, w, p) -> {
+                    // Use the same whole-millimetre profile width as the frame-profile calculation.
+                    BigDecimal profileMm = positive(w, "customerFrameProfileWidthMeters")
+                            .multiply(THOUSAND).setScale(0, RoundingMode.HALF_UP);
+                    return perimeter(c).add(profileMm.multiply(TEN).divide(THOUSAND));
+                }));
         registry.put(CalculationMethod.WIDTH_PLUS_ALLOWANCE,
                 new Strategy(UnitType.METER, Set.of("allowanceMm"),
                 // Old cord formula uses raw width, unlike area/perimeter formulas.
