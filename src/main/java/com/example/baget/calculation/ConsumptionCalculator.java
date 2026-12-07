@@ -14,6 +14,7 @@ public final class ConsumptionCalculator {
     private static final BigDecimal MILLION = new BigDecimal("1000000");
     private static final BigDecimal TWO = new BigDecimal("2");
     private static final BigDecimal EIGHT = new BigDecimal("8");
+    private static final BigDecimal TEN = new BigDecimal("10");
 
     @FunctionalInterface
     private interface Formula {
@@ -40,6 +41,9 @@ public final class ConsumptionCalculator {
                             .multiply(THOUSAND).setScale(0, RoundingMode.HALF_UP);
                     return perimeter(c).add(profileMm.multiply(EIGHT).divide(THOUSAND));
                 }));
+        registry.put(CalculationMethod.CUSTOMER_FRAME_MANUFACTURE, new Strategy(UnitType.METER, Set.of(),
+                (c, w, p) -> perimeter(c).add(
+                        positive(w, "customerFrameProfileWidthMeters").multiply(TEN))));
         registry.put(CalculationMethod.WIDTH_PLUS_ALLOWANCE,
                 new Strategy(UnitType.METER, Set.of("allowanceMm"),
                 // Old cord formula uses raw width, unlike area/perimeter formulas.
