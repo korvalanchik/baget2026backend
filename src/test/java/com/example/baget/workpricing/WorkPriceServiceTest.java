@@ -44,6 +44,8 @@ class WorkPriceServiceTest {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("partNo", 33370L);
         row.put("description", "Робота тест");
+        row.put("unitType", "METER");
+        row.put("calculationMethod", "CUSTOMER_FRAME_MANUFACTURE");
         row.put("cost", new BigDecimal("20.00"));
         row.put("listPrice", new BigDecimal("40.00"));
         row.put("listPrice1", new BigDecimal("41.00"));
@@ -68,6 +70,7 @@ class WorkPriceServiceTest {
             .thenReturn(List.of(work(3)));
         Map<String, Object> result = service.list("робота", 0, admin);
         assertEquals(1, ((List<?>) result.get("rows")).size());
+        assertEquals("METER", ((Map<?, ?>) ((List<?>) result.get("rows")).get(0)).get("unitType"));
         verify(db).queryForList(contains("p.part_kind = 'WORK'"), eq("робота"), eq("робота"), eq(0));
     }
 
