@@ -57,39 +57,52 @@ public class InvoiceFinanceService {
                 args
         ));
 
+        List<Long> productionInvoiceIds = invoiceIds.stream()
+                .filter(productionLedgerInvoiceIds::contains)
+                .toList();
+        List<Long> legacyInvoiceIds = invoiceIds.stream()
+                .filter(id -> !productionLedgerInvoiceIds.contains(id))
+                .toList();
+
         Map<Long, BigDecimal> legacyPayments = new HashMap<>();
         Map<Long, BigDecimal> legacyAllocations = new HashMap<>();
-        db.query(
-                "SELECT invoice_id, " +
-                        "COALESCE(SUM(CASE WHEN type='PAYMENT' THEN amount ELSE 0 END),0) AS paid, " +
-                        "ABS(COALESCE(SUM(CASE WHEN type='ADVANCE_ALLOCATION' THEN amount ELSE 0 END),0)) AS allocated " +
-                        "FROM customer_transactions " +
-                        "WHERE active=1 AND invoice_id IN (" + placeholders + ") " +
-                        "GROUP BY invoice_id",
-                args,
-                rs -> {
-                    while (rs.next()) {
-                        long invoiceId = rs.getLong("invoice_id");
-                        legacyPayments.put(invoiceId, rs.getBigDecimal("paid"));
-                        legacyAllocations.put(invoiceId, rs.getBigDecimal("allocated"));
+        if (!legacyInvoiceIds.isEmpty()) {
+            String legacyPlaceholders = String.join(",", Collections.nCopies(legacyInvoiceIds.size(), "?"));
+            db.query(
+                    "SELECT invoice_id, " +
+                            "COALESCE(SUM(CASE WHEN type='PAYMENT' THEN amount ELSE 0 END),0) AS paid, " +
+                            "ABS(COALESCE(SUM(CASE WHEN type='ADVANCE_ALLOCATION' THEN amount ELSE 0 END),0)) AS allocated " +
+                            "FROM customer_transactions " +
+                            "WHERE active=1 AND invoice_id IN (" + legacyPlaceholders + ") " +
+                            "GROUP BY invoice_id",
+                    legacyInvoiceIds.toArray(),
+                    rs -> {
+                        while (rs.next()) {
+                            long invoiceId = rs.getLong("invoice_id");
+                            legacyPayments.put(invoiceId, rs.getBigDecimal("paid"));
+                            legacyAllocations.put(invoiceId, rs.getBigDecimal("allocated"));
+                        }
                     }
-                }
-        );
+            );
+        }
 
         Map<Long, BigDecimal> ledgerDebts = new HashMap<>();
-        db.query(
-                "SELECT invoice_id, " +
-                        "COALESCE(SUM(CASE WHEN direction='OUT' THEN amount ELSE -amount END),0) AS debt " +
-                        "FROM ledger_entries " +
-                        "WHERE invoice_id IN (" + placeholders + ") " +
-                        "GROUP BY invoice_id",
-                args,
-                rs -> {
-                    while (rs.next()) {
-                        ledgerDebts.put(rs.getLong("invoice_id"), rs.getBigDecimal("debt"));
+        if (!productionInvoiceIds.isEmpty()) {
+            String ledgerPlaceholders = String.join(",", Collections.nCopies(productionInvoiceIds.size(), "?"));
+            db.query(
+                    "SELECT invoice_id, " +
+                            "COALESCE(SUM(CASE WHEN direction='OUT' THEN amount ELSE -amount END),0) AS debt " +
+                            "FROM ledger_entries " +
+                            "WHERE invoice_id IN (" + ledgerPlaceholders + ") " +
+                            "GROUP BY invoice_id",
+                    productionInvoiceIds.toArray(),
+                    rs -> {
+                        while (rs.next()) {
+                            ledgerDebts.put(rs.getLong("invoice_id"), rs.getBigDecimal("debt"));
+                        }
                     }
-                }
-        );
+            );
+        }
 
         Map<Long, BigDecimal> result = new HashMap<>();
         for (Invoice invoice : invoices) {
