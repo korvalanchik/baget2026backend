@@ -35,6 +35,15 @@ public class CustomerPayments {
         access.customer(access.user(a),customer,branch);
         return finances.getCustomerFinance(customer);
     }
+
+    public org.springframework.data.domain.Page<CustomerLedgerDTO> ledger(
+            long customer,
+            long branch,
+            org.springframework.data.domain.Pageable pageable,
+            Authentication a) {
+        access.customer(access.user(a), customer, branch);
+        return finances.getCustomerLedger(customer, pageable);
+    }
     public record Payment(@NotBlank @Size(max=36) String requestKey,@Positive long branchNo,@Positive Long invoiceId,
         @NotNull @DecimalMin("0") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal amount,
         @NotNull @DecimalMin("0") @DecimalMax("999999999.99") @Digits(integer=9,fraction=2) BigDecimal allocationAmount,
