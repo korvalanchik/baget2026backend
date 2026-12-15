@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -29,18 +30,21 @@ public class CustomerPaymentService {
         Customer customer = customerRepository.findById(customerId)
                 .orElseThrow();
 
-        BigDecimal balance =
-                ledgerRepository.getCustomerBalance(customerId);
+        BigDecimal balance = ledgerRepository.getCustomerBalance(customerId);
 
-        BigDecimal availableAdvance =
-                customerTxRepository.calculateAvailableAdvance(customerId);
+        BigDecimal availableAdvance = customerTxRepository.calculateAvailableAdvance(customerId);
 
-        List<Invoice> openInvoices =
-                invoiceRepository.findActiveInvoices(customerId);
+        List<Invoice> openInvoices = invoiceRepository.findActiveInvoices(customerId);
 
-        List<CustomerInvoiceDTO> invoices = openInvoices.stream()
-                .filter(i -> i.getStatus()!=com.example.baget.invoices.InvoiceEnums.InvoiceStatus.CANCELLED && i.getStatus()!=com.example.baget.invoices.InvoiceEnums.InvoiceStatus.DRAFT)
-                .map(this::toInvoiceDto)
+        List<Invoice> eligibleInvoices = openInvoices.stream()
+                .filter(i -> i.getStatus() != com.example.baget.invoices.InvoiceEnums.InvoiceStatus.CANCELLED
+                        && i.getStatus() != com.example.baget.invoices.InvoiceEnums.InvoiceStatus.DRAFT)
+                .toList();
+
+        Map<Long, BigDecimal> debts = invoiceFinanceService.calculateInvoiceDebts(eligibleInvoices);
+
+        List<CustomerInvoiceDTO> invoices = eligibleInvoices.stream()
+                .map(invoice -> toInvoiceDto(invoice, debts.get(invoice.getId())))
                 .filter(dto -> dto.debt().compareTo(BigDecimal.ZERO) > 0)
                 .toList();
 
@@ -48,8 +52,7 @@ public class CustomerPaymentService {
                 .map(CustomerInvoiceDTO::debt)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        List<CustomerLedgerDTO> ledger =
-                ledgerRepository.findCustomerLedger(customerId);
+        List<CustomerLedgerDTO> ledger = ledgerRepository.findCustomerLedger(customerId);
 
         return new CustomerFinanceDTO(
                 customer.getCompany(),
@@ -62,13 +65,9 @@ public class CustomerPaymentService {
         );
     }
 
-    private CustomerInvoiceDTO toInvoiceDto(Invoice invoice) {
+    private CustomerInvoiceDTO toInvoiceDto(Invoice invoice, BigDecimal debt) {
 
-        BigDecimal debt =
-                invoiceFinanceService.calculateInvoiceDebt(invoice);
-
-        BigDecimal paid =
-                invoice.getTotalAmount().subtract(debt);
+        BigDecimal paid = invoice.getTotalAmount().subtract(debt);
 
         return new CustomerInvoiceDTO(
                 invoice.getId(),
@@ -79,6 +78,4 @@ public class CustomerPaymentService {
                 invoice.getCreatedAt()
         );
     }
-
 }
-
