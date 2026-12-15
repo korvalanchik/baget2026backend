@@ -1,6 +1,8 @@
 package com.example.baget.ledger;
 
 import com.example.baget.customer.CustomerLedgerDTO;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -10,6 +12,26 @@ import java.util.List;
 import java.util.Optional;
 
 public interface LedgerRepository extends JpaRepository<LedgerEntry, Long> {
+    @SuppressWarnings("JpaQlInspection")
+    @Query(value = """
+    SELECT new com.example.baget.customer.CustomerLedgerDTO(
+        le.createdAt,
+        le.direction,
+        le.amount,
+        le.category,
+        le.note
+    )
+    FROM LedgerEntry le
+    WHERE le.customerId = :customerId
+    ORDER BY le.createdAt DESC, le.id DESC
+    """,
+    countQuery = """
+    SELECT COUNT(le)
+    FROM LedgerEntry le
+    WHERE le.customerId = :customerId
+    """)
+    Page<CustomerLedgerDTO> findCustomerLedgerPage(@Param("customerId") Long customerId, Pageable pageable);
+
     @SuppressWarnings("JpaQlInspection")
     @Query("""
     SELECT new com.example.baget.customer.CustomerLedgerDTO(

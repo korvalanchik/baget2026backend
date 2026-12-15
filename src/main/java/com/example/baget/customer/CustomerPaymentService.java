@@ -5,6 +5,8 @@ import com.example.baget.invoices.InvoiceFinanceService;
 import com.example.baget.invoices.InvoiceRepository;
 import com.example.baget.ledger.LedgerRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -25,15 +27,17 @@ public class CustomerPaymentService {
         return customerTxRepository.findPaymentsByInvoiceId(invoiceId);
     }
 
+    public Page<CustomerLedgerDTO> getCustomerLedger(Long customerId, Pageable pageable) {
+        return ledgerRepository.findCustomerLedgerPage(customerId, pageable);
+    }
+
     public CustomerFinanceDTO getCustomerFinance(Long customerId) {
 
         Customer customer = customerRepository.findById(customerId)
                 .orElseThrow();
 
         BigDecimal balance = ledgerRepository.getCustomerBalance(customerId);
-
         BigDecimal availableAdvance = customerTxRepository.calculateAvailableAdvance(customerId);
-
         List<Invoice> openInvoices = invoiceRepository.findActiveInvoices(customerId);
 
         List<Invoice> eligibleInvoices = openInvoices.stream()
@@ -52,8 +56,7 @@ public class CustomerPaymentService {
                 .map(CustomerInvoiceDTO::debt)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        List<CustomerLedgerDTO> ledger = ledgerRepository.findCustomerLedger(customerId);
-
+        // Ledger history is loaded separately, on demand, through the paginated endpoint.
         return new CustomerFinanceDTO(
                 customer.getCompany(),
                 customer.getMobile(),
@@ -61,14 +64,12 @@ public class CustomerPaymentService {
                 availableAdvance,
                 totalDebt,
                 invoices,
-                ledger
+                List.of()
         );
     }
 
     private CustomerInvoiceDTO toInvoiceDto(Invoice invoice, BigDecimal debt) {
-
         BigDecimal paid = invoice.getTotalAmount().subtract(debt);
-
         return new CustomerInvoiceDTO(
                 invoice.getId(),
                 invoice.getInvoiceNo(),
