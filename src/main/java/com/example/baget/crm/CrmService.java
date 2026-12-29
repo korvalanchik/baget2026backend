@@ -124,7 +124,7 @@ public class CrmService {
   var out=new LinkedHashMap<String,Object>();
   out.put("profile",profile(id,branch));
   out.put("pickupOrders",pickupOrders(id,branch));
-  out.put("orders",db.queryForList("""
+  var orderRows=db.queryForList("""
    SELECT o.OrderNo AS orderNo,o.StatusOrder AS status,o.SaleDate AS saleDate,o.commerce_mode AS commerceMode,pc.Company AS partnerName,
    p.id AS productId,p.client_product_id AS productName,p.production_state AS state,
    p.current_location AS location,p.pending_location AS pending
@@ -134,7 +134,22 @@ public class CrmService {
    AND ((p.id IS NOT NULL AND (p.current_location IS NULL OR p.current_location<>'CUSTOMER'))
      OR (p.id IS NULL AND o.StatusOrder<>12))
    ORDER BY o.OrderNo DESC,p.id LIMIT 201
-   """,id,branch));
+   """,id,branch);
+  out.put("orders",orderRows);
+  var orderNos=orderRows.stream().map(row->((Number)row.get("orderNo")).longValue()).distinct().toList();
+  var stopRequestsByOrder=new LinkedHashMap<String,List<Map<String,Object>>>();
+  if(!orderNos.isEmpty()) {
+   var stopRows=named.queryForList("""
+    SELECT sr.order_no AS orderNo,sr.id,sr.initiator,sr.reason_type AS reasonType,sr.note,sr.status
+    FROM workshop_stop_requests sr WHERE sr.order_no IN (:orders)
+    ORDER BY sr.order_no,sr.created_at DESC,sr.id DESC
+    """,Map.of("orders",orderNos));
+   for(var request:stopRows) {
+    String orderKey=String.valueOf(request.remove("orderNo"));
+    stopRequestsByOrder.computeIfAbsent(orderKey,key->new ArrayList<>()).add(request);
+   }
+  }
+  out.put("stopRequestsByOrder",stopRequestsByOrder);
   out.put("invoices",db.queryForList("""
    SELECT DISTINCT i.id,i.invoice_no AS invoiceNo,i.status,i.lifecycle
    FROM invoices i JOIN invoice_orders io ON io.invoice_id=i.id JOIN orders o ON o.OrderNo=io.order_no
