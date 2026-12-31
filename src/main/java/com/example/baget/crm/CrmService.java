@@ -127,7 +127,8 @@ public class CrmService {
   var orderRows=db.queryForList("""
    SELECT o.OrderNo AS orderNo,o.StatusOrder AS status,o.SaleDate AS saleDate,o.commerce_mode AS commerceMode,pc.Company AS partnerName,
    p.id AS productId,p.client_product_id AS productName,p.production_state AS state,
-   p.current_location AS location,p.pending_location AS pending
+   p.current_location AS location,p.pending_location AS pending,
+   p.measured_width_mm AS widthMm,p.measured_height_mm AS heightMm
    FROM orders o LEFT JOIN order_products p ON p.order_no=o.OrderNo AND p.active=1
    LEFT JOIN customer pc ON pc.CustNo=o.commerce_partner_id
    WHERE o.CustNo=? AND o.BranchNo=?
