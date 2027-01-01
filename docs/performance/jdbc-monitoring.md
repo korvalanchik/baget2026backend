@@ -10,7 +10,7 @@ PowerShell:
 
 ```powershell
 $env:JDBC_MONITORING_ENABLED = "true"
-.gradlew bootRun
+.\\gradlew bootRun
 ```
 
 To disable it again:
