@@ -6,14 +6,17 @@ import net.ttddyy.dsproxy.QueryInfo;
 import net.ttddyy.dsproxy.listener.QueryExecutionListener;
 
 /**
- * Records JDBC execution duration without retaining SQL text or bind values.
+ * Records JDBC execution duration and, when explicitly enabled, a one-way
+ * fingerprint of normalized SQL. SQL text and bind values are never retained.
  */
 public final class JdbcQueryExecutionListener implements QueryExecutionListener {
 
     private final JdbcQueryMetrics metrics;
+    private final boolean queryDetailsEnabled;
 
-    public JdbcQueryExecutionListener(JdbcQueryMetrics metrics) {
+    public JdbcQueryExecutionListener(JdbcQueryMetrics metrics, boolean queryDetailsEnabled) {
         this.metrics = metrics;
+        this.queryDetailsEnabled = queryDetailsEnabled;
     }
 
     @Override
@@ -23,6 +26,12 @@ public final class JdbcQueryExecutionListener implements QueryExecutionListener 
 
     @Override
     public void afterQuery(ExecutionInfo execInfo, List<QueryInfo> queryInfoList) {
-        metrics.recordQuery(execInfo.getElapsedTime());
+        if (!queryDetailsEnabled) {
+            metrics.recordQuery(execInfo.getElapsedTime());
+            return;
+        }
+
+        String fingerprint = SqlFingerprint.from(queryInfoList);
+        metrics.recordQuery(execInfo.getElapsedTime(), fingerprint);
     }
 }
