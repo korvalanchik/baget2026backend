@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 import net.ttddyy.dsproxy.QueryInfo;
 
@@ -43,11 +44,11 @@ final class SqlFingerprint {
         if (sql == null || sql.isBlank()) {
             return "";
         }
-        String normalized = BLOCK_COMMENTS.matcher(sql).replaceAll(" ");
+        String normalized = STRING_LITERALS.matcher(sql).replaceAll("?");
+        normalized = BLOCK_COMMENTS.matcher(normalized).replaceAll(" ");
         normalized = LINE_COMMENTS.matcher(normalized).replaceAll(" ");
-        normalized = STRING_LITERALS.matcher(normalized).replaceAll("?");
         normalized = NUMERIC_LITERALS.matcher(normalized).replaceAll("?");
-        return WHITESPACE.matcher(normalized.trim().toLowerCase()).replaceAll(" ");
+        return WHITESPACE.matcher(normalized.trim().toLowerCase(Locale.ROOT)).replaceAll(" ");
     }
 
     private static String hash(String normalizedSql) {
