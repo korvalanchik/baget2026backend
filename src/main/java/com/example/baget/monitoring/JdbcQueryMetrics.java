@@ -1,7 +1,5 @@
 package com.example.baget.monitoring;
 
-import java.util.concurrent.atomic.LongAccumulator;
-
 /**
  * Keeps JDBC measurements isolated to the current synchronous servlet request.
  * The scope always restores the previous value to avoid leaking data between
