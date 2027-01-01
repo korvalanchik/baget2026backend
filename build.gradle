@@ -36,6 +36,7 @@ dependencies {
     implementation('io.swagger.core.v3:swagger-annotations:2.2.27')
     implementation('org.springframework.boot:spring-boot-starter-security')
     implementation('org.springframework.boot:spring-boot-starter-jdbc')
+    implementation 'net.ttddyy:datasource-proxy:1.11.2'
     implementation('org.flywaydb:flyway-core')
     implementation('org.flywaydb:flyway-mysql')
     implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
