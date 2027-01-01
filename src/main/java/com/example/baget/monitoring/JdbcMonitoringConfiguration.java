@@ -36,6 +36,7 @@ public class JdbcMonitoringConfiguration {
         registration.setFilter(new JdbcMonitoringFilter(metrics));
         registration.addUrlPatterns("/api/*");
         registration.setName("jdbcMonitoringFilter");
+        registration.setAsyncSupported(true);
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         return registration;
     }
