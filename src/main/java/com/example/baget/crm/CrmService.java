@@ -284,8 +284,57 @@ public class CrmService {
  private record CustomerBranch(long customerId,long branchNo) {}
 
  List<Map<String,Object>> pickupOrders(long id,long branch) {
-  return pickupOrdersBatch(List.of(new CustomerBranch(id,branch)))
-   .getOrDefault(new CustomerBranch(id,branch),List.of());
+  var rows=db.queryForList("""
+   SELECT o.OrderNo AS orderNo,o.StatusOrder AS orderStatus,p.id AS productId,p.production_state AS state,
+   p.current_location AS location,p.pending_location AS pending,p.completed_at AS completedAt,
+   p.production_revision AS productionRevision,p.tracking_revision AS trackingRevision,
+   COALESCE(cp.revision,0) AS revision,cp.pickup_date AS pickupDate,
+   le.outcome AS lastOutcome,le.ready_snapshot AS lastSnapshot,ne.ready_snapshot AS notifiedSnapshot
+   FROM orders o LEFT JOIN order_products p ON p.order_no=o.OrderNo AND p.active=1
+   LEFT JOIN crm_order_pickup cp ON cp.order_no=o.OrderNo
+   LEFT JOIN crm_contacts le ON le.id=cp.last_event_id
+   LEFT JOIN crm_contacts ne ON ne.id=cp.notified_event_id
+   WHERE o.CustNo=? AND o.BranchNo=? AND o.StatusOrder NOT IN (5,10)
+   AND (EXISTS(SELECT 1 FROM order_products rp WHERE rp.order_no=o.OrderNo AND rp.active=1
+     AND rp.production_state='COMPLETED' AND rp.current_location<>'CUSTOMER')
+    OR (NOT EXISTS(SELECT 1 FROM order_products ap WHERE ap.order_no=o.OrderNo AND ap.active=1)
+     AND o.StatusOrder IN (3,4,6,7,8,9,11)))
+   ORDER BY o.OrderNo DESC,p.id
+   """,id,branch);
+  return mapPickupOrders(rows);
+ }
+
+ private List<Map<String,Object>> mapPickupOrders(List<Map<String,Object>> rows) {
+  var grouped=new LinkedHashMap<Long,List<Map<String,Object>>>();
+  for(var row:rows)grouped.computeIfAbsent(((Number)row.get("orderNo")).longValue(),k->new ArrayList<>()).add(row);
+  var result=new ArrayList<Map<String,Object>>();
+  for(var entry:grouped.entrySet()) {
+   var first=entry.getValue().get(0);var keys=new TreeSet<String>();var signature=new ArrayList<String>();
+   int branchReady=0,working=0;boolean legacy=first.get("productId")==null;
+   var places=new TreeSet<String>();
+   for(var row:entry.getValue()) {
+    if(row.get("productId")==null){keys.add("legacy:"+entry.getKey());places.add("UNKNOWN");signature.add("legacy:"+row.get("orderStatus"));continue;}
+    signature.add(row.get("productId")+":"+row.get("state")+":"+row.get("productionRevision")+":"+row.get("trackingRevision"));
+    if(!"COMPLETED".equals(row.get("state"))){if(!"STOPPED".equals(row.get("state"))&&!"CUSTOMER".equals(row.get("location")))working++;continue;}
+    if("CUSTOMER".equals(row.get("location")))continue;
+    // Completion timestamp changes on another production/rework cycle; moving the same product does not.
+    keys.add(row.get("productId")+":"+Objects.toString(row.get("completedAt"),"revision:"+row.get("productionRevision")));
+    places.add(Objects.toString(row.get("location"),"UNKNOWN")+(row.get("pending")==null?"":" → "+row.get("pending")));
+    if("BRANCH".equals(row.get("location"))&&row.get("pending")==null)branchReady++;
+   }
+   if(keys.isEmpty())continue;
+   var notified=snapshot(first.get("notifiedSnapshot"));var last=snapshot(first.get("lastSnapshot"));
+   var date=first.get("pickupDate")==null?null:LocalDate.parse(first.get("pickupDate").toString());
+   var out=new LinkedHashMap<String,Object>();
+   out.put("orderNo",entry.getKey());out.put("revision",first.get("revision"));out.put("readyKeys",keys);
+   out.put("readySignature",hashPickup(signature));out.put("readyCount",legacy?null:keys.size());out.put("branchReady",branchReady);
+   out.put("workingCount",working);out.put("legacy",legacy);out.put("places",places);out.put("pickupDate",date);
+   out.put("pickupOverdue",date!=null&&date.isBefore(LocalDate.now(java.time.ZoneId.of("Europe/Kyiv"))));
+   out.put("needsNotice",PickupRules.needsNotice(keys,notified));
+   out.put("pickupStatus",PickupRules.status(keys,notified,last,Objects.toString(first.get("lastOutcome"),""),date,LocalDate.now(java.time.ZoneId.of("Europe/Kyiv"))));
+   result.add(out);
+  }
+  return result;
  }
 
  private Map<CustomerBranch,List<Map<String,Object>>> pickupOrdersBatch(List<CustomerBranch> customerBranches) {
@@ -334,40 +383,7 @@ public class CrmService {
   }
 
   var result=new LinkedHashMap<CustomerBranch,List<Map<String,Object>>>();
-  for(var customerEntry:rowsByCustomer.entrySet()) {
-   var grouped=new LinkedHashMap<Long,List<Map<String,Object>>>();
-   for(var row:customerEntry.getValue())
-    grouped.computeIfAbsent(((Number)row.get("orderNo")).longValue(),k->new ArrayList<>()).add(row);
-
-   var customerResult=new ArrayList<Map<String,Object>>();
-   for(var entry:grouped.entrySet()) {
-    var first=entry.getValue().get(0);var keys=new TreeSet<String>();var signature=new ArrayList<String>();
-    int branchReady=0,working=0;boolean legacy=first.get("productId")==null;
-    var places=new TreeSet<String>();
-    for(var row:entry.getValue()) {
-     if(row.get("productId")==null){keys.add("legacy:"+entry.getKey());places.add("UNKNOWN");signature.add("legacy:"+row.get("orderStatus"));continue;}
-     signature.add(row.get("productId")+":"+row.get("state")+":"+row.get("productionRevision")+":"+row.get("trackingRevision"));
-     if(!"COMPLETED".equals(row.get("state"))){if(!"STOPPED".equals(row.get("state"))&&!"CUSTOMER".equals(row.get("location")))working++;continue;}
-     if("CUSTOMER".equals(row.get("location")))continue;
-     // Completion timestamp changes on another production/rework cycle; moving the same product does not.
-     keys.add(row.get("productId")+":"+Objects.toString(row.get("completedAt"),"revision:"+row.get("productionRevision")));
-     places.add(Objects.toString(row.get("location"),"UNKNOWN")+(row.get("pending")==null?"":" → "+row.get("pending")));
-     if("BRANCH".equals(row.get("location"))&&row.get("pending")==null)branchReady++;
-    }
-    if(keys.isEmpty())continue;
-    var notified=snapshot(first.get("notifiedSnapshot"));var last=snapshot(first.get("lastSnapshot"));
-    var date=first.get("pickupDate")==null?null:LocalDate.parse(first.get("pickupDate").toString());
-    var out=new LinkedHashMap<String,Object>();
-    out.put("orderNo",entry.getKey());out.put("revision",first.get("revision"));out.put("readyKeys",keys);
-    out.put("readySignature",hashPickup(signature));out.put("readyCount",legacy?null:keys.size());out.put("branchReady",branchReady);
-    out.put("workingCount",working);out.put("legacy",legacy);out.put("places",places);out.put("pickupDate",date);
-    out.put("pickupOverdue",date!=null&&date.isBefore(LocalDate.now(java.time.ZoneId.of("Europe/Kyiv"))));
-    out.put("needsNotice",PickupRules.needsNotice(keys,notified));
-    out.put("pickupStatus",PickupRules.status(keys,notified,last,Objects.toString(first.get("lastOutcome"),""),date,LocalDate.now(java.time.ZoneId.of("Europe/Kyiv"))));
-    customerResult.add(out);
-   }
-   result.put(customerEntry.getKey(),customerResult);
-  }
+  for(var entry:rowsByCustomer.entrySet())result.put(entry.getKey(),mapPickupOrders(entry.getValue()));
   for(var key:customerBranches)result.putIfAbsent(key,List.of());
   return result;
  }
