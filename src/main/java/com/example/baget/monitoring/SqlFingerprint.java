@@ -19,6 +19,8 @@ final class SqlFingerprint {
     private static final Pattern STRING_LITERALS = Pattern.compile("'(?:''|\\\\.|[^'])*'");
     private static final Pattern NUMERIC_LITERALS =
             Pattern.compile("(?<![A-Za-z0-9_])\\d+(?:\\.\\d+)?(?![A-Za-z0-9_])");
+    private static final Pattern OPERATORS = Pattern.compile("\\s*(<=|>=|<>|!=|=|<|>)\\s*");
+    private static final Pattern COMMAS = Pattern.compile("\\s*,\\s*");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private SqlFingerprint() {
@@ -48,7 +50,10 @@ final class SqlFingerprint {
         normalized = BLOCK_COMMENTS.matcher(normalized).replaceAll(" ");
         normalized = LINE_COMMENTS.matcher(normalized).replaceAll(" ");
         normalized = NUMERIC_LITERALS.matcher(normalized).replaceAll("?");
-        return WHITESPACE.matcher(normalized.trim().toLowerCase(Locale.ROOT)).replaceAll(" ");
+        normalized = normalized.trim().toLowerCase(Locale.ROOT);
+        normalized = OPERATORS.matcher(normalized).replaceAll("$1");
+        normalized = COMMAS.matcher(normalized).replaceAll(",");
+        return WHITESPACE.matcher(normalized).replaceAll(" ");
     }
 
     private static String hash(String normalizedSql) {
