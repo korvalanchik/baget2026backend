@@ -24,7 +24,7 @@ class WorkshopServiceTest {
     static BigDecimal n(String s) { return new BigDecimal(s); }
     WorkshopService.Product product(boolean confirmed) {
         var line=new ProductionService.Line(1,10,"art-1",100,"Матеріал","FRAME","METER",n("5"),n("5"),null,null,n("10"),n("50"),true);
-        return new WorkshopService.Product(10,"art-1",IN_PROGRESS,2,n("300"),n("400"),"Обмір","master",null,null,
+        return new WorkshopService.Product(10,"art-1",null,IN_PROGRESS,2,n("300"),n("400"),"Обмір","master",null,null,
             confirmed,null,null,null,new ObjectMapper().createObjectNode(),List.of(line),List.of(),Map.of(),true,false,null,List.of());
     }
     void setView(boolean confirmed) { doReturn(new WorkshopService.View(1,7,2,true,false,List.of(product(confirmed)),List.of())).when(service).view(1,auth); }
