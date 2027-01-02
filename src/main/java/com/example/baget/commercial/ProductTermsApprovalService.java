@@ -94,7 +94,7 @@ public class ProductTermsApprovalService {
             revision = ((Number) active.get("revision")).longValue() + 1;
             db.update("""
                     UPDATE product_terms_approval
-                       SET proposal_type=?,original_price=?,proposed_price=?,status='WAITING',
+                       SET proposal_type=?,original_price=?,proposed_price=?,original_due_date=?,proposed_due_date=?,status='WAITING',
                            revision=?,note=?,decided_by=NULL,decided_at=NULL
                      WHERE id=?
                     """, type.name(), originalPrice, current, originalDate, proposedDate, revision, message, id);
