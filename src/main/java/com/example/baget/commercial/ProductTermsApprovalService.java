@@ -109,6 +109,10 @@ public class ProductTermsApprovalService {
         if (!hasRole(user(auth), "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_SELLER", "ROLE_LEVEL2", "ROLE_COUNTER", "ROLE_FOREMAN"))
             throw denied();
         Map<String, Object> product = lockProduct(productId, auth);
+        List<Map<String, Object>> latestRows = db.queryForList(
+                "SELECT status FROM product_terms_approval WHERE product_id=? ORDER BY id DESC LIMIT 1", productId);
+        if (!latestRows.isEmpty() && "CLIENT_DECLINED".equals(latestRows.get(0).get("status")))
+            throw conflict("Клієнт остаточно відмовився від виробу. Спочатку завершіть його зупинку та врегулювання");
         if (request.proposedPrice() != null && request.proposedPrice().signum() < 0)
             throw conflict("Ціна не може бути від’ємною");
 
@@ -123,14 +127,17 @@ public class ProductTermsApprovalService {
         LocalDate proposedDate = active == null ? null : date(active.get("proposed_due_date"));
 
         if (request.proposedPrice() != null) {
-            if (originalPrice == null) {
-                List<Map<String, Object>> prices = db.queryForList(
-                        "SELECT baseline_retail FROM product_price_approval WHERE product_id=? FOR UPDATE", productId);
-                if (prices.isEmpty()) throw conflict("Для виробу ще немає розрахунку ціни");
-                originalPrice = (BigDecimal) prices.get(0).get("baseline_retail");
-            }
+            List<Map<String, Object>> prices = db.queryForList(
+                    "SELECT baseline_retail,current_retail FROM product_price_approval WHERE product_id=? FOR UPDATE", productId);
+            if (prices.isEmpty() || prices.get(0).get("current_retail") == null)
+                throw conflict("Для виробу ще немає актуального розрахунку ціни");
+            if (originalPrice == null) originalPrice = (BigDecimal) prices.get(0).get("baseline_retail");
+            BigDecimal calculatedPrice = (BigDecimal) prices.get(0).get("current_retail");
             proposedPrice = request.proposedPrice();
-            if (proposedPrice.compareTo(originalPrice) == 0) throw conflict("Нова ціна не відрізняється від початкової");
+            if (proposedPrice.compareTo(calculatedPrice) != 0)
+                throw conflict("Запропонована ціна має відповідати останньому розрахунку виробу");
+            if (proposedPrice.compareTo(originalPrice) == 0)
+                throw conflict("Нова ціна не відрізняється від початкової");
         }
         if (request.proposedDueDate() != null) {
             if (originalDate == null) originalDate = date(product.get("dueDate"));
