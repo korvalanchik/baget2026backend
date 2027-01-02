@@ -21,7 +21,8 @@ public final class ProductTermsApproval {
         WAITING,
         RETURNED_FOR_CLARIFICATION,
         APPROVED,
-        CLIENT_DECLINED
+        CLIENT_DECLINED,
+        AUTO_RESOLVED
     }
 
     public enum Decision {
