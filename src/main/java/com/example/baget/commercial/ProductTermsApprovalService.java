@@ -34,124 +34,148 @@ public class ProductTermsApprovalService {
 
     private User user(Authentication auth) {
         if (auth == null || !auth.isAuthenticated()) throw denied();
-        User user = users.findByUsername(auth.getName()).orElseThrow(ProductTermsApprovalService::denied);
-        if (!hasRole(user, "ROLE_ADMIN", "ROLE_COUNTER", "ROLE_LEVEL2", "ROLE_MANAGER",
+        User actor = users.findByUsername(auth.getName()).orElseThrow(ProductTermsApprovalService::denied);
+        if (!hasRole(actor, "ROLE_ADMIN", "ROLE_COUNTER", "ROLE_LEVEL2", "ROLE_MANAGER",
                 "ROLE_SELLER", "ROLE_FOREMAN", "ROLE_ACCOUNTANT", "ROLE_BOOKKEEPER")) throw denied();
-        return user;
+        return actor;
     }
 
-    private boolean hasRole(User user, String... roles) {
+    private boolean hasRole(User actor, String... roles) {
         Set<String> allowed = Set.of(roles);
-        return user.getRoles().stream().anyMatch(role -> allowed.contains(role.getName()));
+        return actor.getRoles().stream().anyMatch(role -> allowed.contains(role.getName()));
     }
 
     private Map<String, Object> lockProduct(long productId, Authentication auth) {
         User actor = user(auth);
         List<Map<String, Object>> products = db.queryForList("""
                 SELECT p.id AS productId, p.order_no AS orderNo, p.due_date AS dueDate,
-                       o.BranchNo AS branchNo, p.active, p.production_confirmed,
-                       o.StatusOrder AS orderStatus
+                       p.active, p.production_confirmed, o.BranchNo AS branchNo, o.StatusOrder AS orderStatus
                   FROM order_products p JOIN orders o ON o.OrderNo=p.order_no
                  WHERE p.id=? FOR UPDATE
                 """, productId);
         if (products.size() != 1) throw conflict("Виріб не знайдено");
         Map<String, Object> product = products.get(0);
-        long branch = ((Number) product.get("branchNo")).longValue();
+        long branchNo = ((Number) product.get("branchNo")).longValue();
         if (!hasRole(actor, "ROLE_ADMIN") && actor.getAllowedBranches().stream()
-                .noneMatch(value -> value.getBranchNo() == branch)) throw denied();
-        if (!Boolean.TRUE.equals(product.get("active")) || Boolean.TRUE.equals(product.get("production_confirmed"))
+                .noneMatch(branch -> branch.getBranchNo() == branchNo)) throw denied();
+        if (number(product.get("active")) == 0 || number(product.get("production_confirmed")) != 0
                 || Set.of(5, 10).contains(((Number) product.get("orderStatus")).intValue())) {
             throw conflict("Для завершеного або скасованого виробу змінювати умови не можна");
         }
         return product;
     }
 
+    /** Bridges the existing measured-price calculation into the shared terms workflow. */
+    public void measuredPrice(long productId, BigDecimal baseline, BigDecimal current, String actor, String note) {
+        if (baseline.compareTo(current) == 0) return;
+        List<Map<String, Object>> rows = db.queryForList("""
+                SELECT * FROM product_terms_approval
+                 WHERE product_id=? AND status IN ('WAITING','RETURNED_FOR_CLARIFICATION') FOR UPDATE
+                """, productId);
+        Map<String, Object> active = rows.isEmpty() ? null : rows.get(0);
+        BigDecimal originalPrice = active != null && active.get("original_price") != null
+                ? (BigDecimal) active.get("original_price") : baseline;
+        LocalDate originalDate = active == null ? null : date(active.get("original_due_date"));
+        LocalDate proposedDate = active == null ? null : date(active.get("proposed_due_date"));
+        ProposalType type = originalDate == null ? ProposalType.PRICE : ProposalType.PRICE_AND_DEADLINE;
+        long id;
+        long revision;
+        String message = note == null ? "" : note.trim();
+        if (active == null) {
+            db.update("""
+                    INSERT INTO product_terms_approval
+                      (product_id,proposal_type,original_price,proposed_price,status,revision,note,created_by)
+                    VALUES (?,?,?,?,'WAITING',1,?,?)
+                    """, productId, type.name(), originalPrice, current, message, actor);
+            id = db.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            revision = 1;
+        } else {
+            id = ((Number) active.get("id")).longValue();
+            revision = ((Number) active.get("revision")).longValue() + 1;
+            db.update("""
+                    UPDATE product_terms_approval
+                       SET proposal_type=?,original_price=?,proposed_price=?,status='WAITING',
+                           revision=?,note=?,decided_by=NULL,decided_at=NULL
+                     WHERE id=?
+                    """, type.name(), originalPrice, current, originalDate, proposedDate, revision, message, id);
+        }
+        Map<String, Object> snap = snapshot(productId, type, originalPrice, current, originalDate, proposedDate, "WAITING", revision);
+        event(id, revision, "MEASURED_PRICE_PROPOSED", actor, message, snap);
+    }
+
     public Object propose(long productId, ProposalRequest request, Authentication auth) {
-        if (request == null || (request.proposedPrice() == null && request.proposedDueDate() == null)) {
+        if (request == null || (request.proposedPrice() == null && request.proposedDueDate() == null))
             throw conflict("Вкажіть нову ціну, нову дату або обидві умови");
-        }
-        if (!hasRole(user(auth), "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_SELLER", "ROLE_LEVEL2", "ROLE_COUNTER",
-                "ROLE_FOREMAN")) throw denied();
+        if (!hasRole(user(auth), "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_SELLER", "ROLE_LEVEL2", "ROLE_COUNTER", "ROLE_FOREMAN"))
+            throw denied();
         Map<String, Object> product = lockProduct(productId, auth);
-        if (request.proposedPrice() != null && request.proposedPrice().signum() < 0) {
+        if (request.proposedPrice() != null && request.proposedPrice().signum() < 0)
             throw conflict("Ціна не може бути від’ємною");
-        }
 
         List<Map<String, Object>> activeRows = db.queryForList("""
                 SELECT * FROM product_terms_approval
-                 WHERE product_id=? AND status IN ('WAITING','RETURNED_FOR_CLARIFICATION')
-                 FOR UPDATE
+                 WHERE product_id=? AND status IN ('WAITING','RETURNED_FOR_CLARIFICATION') FOR UPDATE
                 """, productId);
-        Map<String, Object> existing = activeRows.isEmpty() ? null : activeRows.get(0);
-
-        BigDecimal originalPrice = existing == null ? null : (BigDecimal) existing.get("original_price");
-        BigDecimal proposedPrice = existing == null ? null : (BigDecimal) existing.get("proposed_price");
-        LocalDate originalDate = existing == null ? null : date(existing.get("original_due_date"));
-        LocalDate proposedDate = existing == null ? null : date(existing.get("proposed_due_date"));
+        Map<String, Object> active = activeRows.isEmpty() ? null : activeRows.get(0);
+        BigDecimal originalPrice = active == null ? null : (BigDecimal) active.get("original_price");
+        BigDecimal proposedPrice = active == null ? null : (BigDecimal) active.get("proposed_price");
+        LocalDate originalDate = active == null ? null : date(active.get("original_due_date"));
+        LocalDate proposedDate = active == null ? null : date(active.get("proposed_due_date"));
 
         if (request.proposedPrice() != null) {
-            if (existing != null && originalPrice != null) {
-                proposedPrice = request.proposedPrice();
-            } else {
-                List<Map<String, Object>> priceRows = db.queryForList(
-                        "SELECT baseline_retail,current_retail FROM product_price_approval WHERE product_id=? FOR UPDATE", productId);
-                if (priceRows.isEmpty()) throw conflict("Для виробу ще немає розрахунку ціни");
-                originalPrice = (BigDecimal) priceRows.get(0).get("baseline_retail");
-                proposedPrice = request.proposedPrice();
-                if (proposedPrice.compareTo(originalPrice) == 0) throw conflict("Нова ціна не відрізняється від початкової");
+            if (originalPrice == null) {
+                List<Map<String, Object>> prices = db.queryForList(
+                        "SELECT baseline_retail FROM product_price_approval WHERE product_id=? FOR UPDATE", productId);
+                if (prices.isEmpty()) throw conflict("Для виробу ще немає розрахунку ціни");
+                originalPrice = (BigDecimal) prices.get(0).get("baseline_retail");
             }
+            proposedPrice = request.proposedPrice();
+            if (proposedPrice.compareTo(originalPrice) == 0) throw conflict("Нова ціна не відрізняється від початкової");
         }
         if (request.proposedDueDate() != null) {
-            LocalDate currentDate = date(product.get("dueDate"));
-            if (existing != null && originalDate != null) {
-                proposedDate = request.proposedDueDate();
-            } else {
-                originalDate = currentDate;
-                proposedDate = request.proposedDueDate();
-            }
+            if (originalDate == null) originalDate = date(product.get("dueDate"));
             if (originalDate == null) throw conflict("У виробу не задано початкову дату виготовлення");
-            if (originalDate.equals(proposedDate)) throw conflict("Нова дата не відрізняється від поточної");
+            proposedDate = request.proposedDueDate();
+            if (proposedDate.equals(originalDate)) throw conflict("Нова дата не відрізняється від початкової");
         }
 
         ProposalType type = originalPrice != null
                 ? (originalDate != null ? ProposalType.PRICE_AND_DEADLINE : ProposalType.PRICE)
                 : ProposalType.DEADLINE;
+        long id;
         long revision;
-        long approvalId;
         String note = request.note() == null ? "" : request.note().trim();
-        if (existing == null) {
+        if (active == null) {
             db.update("""
                     INSERT INTO product_terms_approval
                       (product_id,proposal_type,original_price,proposed_price,original_due_date,proposed_due_date,
                        status,revision,note,created_by)
                     VALUES (?,?,?,?,?,?,'WAITING',1,?,?)
                     """, productId, type.name(), originalPrice, proposedPrice, originalDate, proposedDate, note, auth.getName());
-            approvalId = db.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            id = db.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
             revision = 1;
         } else {
-            approvalId = ((Number) existing.get("id")).longValue();
-            revision = ((Number) existing.get("revision")).longValue() + 1;
+            id = ((Number) active.get("id")).longValue();
+            revision = ((Number) active.get("revision")).longValue() + 1;
             db.update("""
                     UPDATE product_terms_approval
                        SET proposal_type=?,original_price=?,proposed_price=?,original_due_date=?,proposed_due_date=?,
                            status='WAITING',revision=?,note=?,decided_by=NULL,decided_at=NULL
                      WHERE id=?
-                    """, type.name(), originalPrice, proposedPrice, originalDate, proposedDate, revision, note, approvalId);
+                    """, type.name(), originalPrice, proposedPrice, originalDate, proposedDate, revision, note, id);
         }
-        Map<String, Object> snapshot = snapshot(productId, type, originalPrice, proposedPrice, originalDate, proposedDate, "WAITING", revision);
-        event(approvalId, revision, "PROPOSED", auth.getName(), note, snapshot);
+        event(id, revision, "PROPOSED", auth.getName(), note,
+                snapshot(productId, type, originalPrice, proposedPrice, originalDate, proposedDate, "WAITING", revision));
         db.update("UPDATE orders SET calculation_revision=calculation_revision+1 WHERE OrderNo=?",
                 ((Number) product.get("orderNo")).longValue());
         return read(productId, auth);
     }
 
     public Object decide(long productId, DecisionRequest request, Authentication auth) {
-        if (request == null || request.expectedRevision() <= 0 || request.decision() == null) {
+        if (request == null || request.expectedRevision() <= 0 || request.decision() == null)
             throw conflict("Некоректне рішення або revision");
-        }
-        if (!hasRole(user(auth), "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_SELLER", "ROLE_LEVEL2", "ROLE_COUNTER")) {
+        if (!hasRole(user(auth), "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_SELLER", "ROLE_LEVEL2", "ROLE_COUNTER"))
             throw denied();
-        }
         Map<String, Object> product = lockProduct(productId, auth);
         List<Map<String, Object>> rows = db.queryForList("""
                 SELECT * FROM product_terms_approval
@@ -198,10 +222,10 @@ public class ProductTermsApprovalService {
                    SET status=?,revision=?,note=?,decided_by=?,decided_at=CURRENT_TIMESTAMP(6)
                  WHERE id=?
                 """, status, nextRevision, note, auth.getName(), row.get("id"));
-        Map<String, Object> snap = snapshot(productId, ProposalType.valueOf(String.valueOf(row.get("proposal_type"))),
-                (BigDecimal) row.get("original_price"), (BigDecimal) row.get("proposed_price"),
-                date(row.get("original_due_date")), date(row.get("proposed_due_date")), status, nextRevision);
-        event(((Number) row.get("id")).longValue(), nextRevision, request.decision().name(), auth.getName(), note, snap);
+        event(((Number) row.get("id")).longValue(), nextRevision, request.decision().name(), auth.getName(), note,
+                snapshot(productId, ProposalType.valueOf(String.valueOf(row.get("proposal_type"))),
+                        (BigDecimal) row.get("original_price"), (BigDecimal) row.get("proposed_price"),
+                        date(row.get("original_due_date")), date(row.get("proposed_due_date")), status, nextRevision));
         db.update("UPDATE orders SET calculation_revision=calculation_revision+1 WHERE OrderNo=?",
                 ((Number) product.get("orderNo")).longValue());
         return read(productId, auth);
@@ -261,6 +285,11 @@ public class ProductTermsApprovalService {
         if (value instanceof LocalDate localDate) return localDate;
         if (value instanceof java.sql.Date sqlDate) return sqlDate.toLocalDate();
         return LocalDate.parse(value.toString());
+    }
+
+    private int number(Object value) {
+        if (value == null) return 0;
+        return value instanceof Boolean bool ? (bool ? 1 : 0) : ((Number) value).intValue();
     }
 
     private static PreviewException denied() {
