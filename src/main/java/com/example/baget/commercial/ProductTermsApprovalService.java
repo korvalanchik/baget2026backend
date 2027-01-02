@@ -13,6 +13,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import static com.example.baget.commercial.ProductTermsApproval.*;
 
@@ -29,8 +33,14 @@ public class ProductTermsApprovalService {
         this.json = json;
     }
 
-    public record ProposalRequest(BigDecimal proposedPrice, LocalDate proposedDueDate, String note) {}
-    public record DecisionRequest(long expectedRevision, Decision decision, String note) {}
+    public record ProposalRequest(
+            @DecimalMin("0.00") @Digits(integer = 22, fraction = 2) BigDecimal proposedPrice,
+            LocalDate proposedDueDate,
+            @Size(max = 2000) String note) {}
+    public record DecisionRequest(
+            @jakarta.validation.constraints.Positive long expectedRevision,
+            @NotNull Decision decision,
+            @Size(max = 2000) String note) {}
 
     private User user(Authentication auth) {
         if (auth == null || !auth.isAuthenticated()) throw denied();
@@ -47,11 +57,18 @@ public class ProductTermsApprovalService {
 
     private Map<String, Object> lockProduct(long productId, Authentication auth) {
         User actor = user(auth);
+        List<Map<String, Object>> orderRows = db.queryForList(
+                "SELECT order_no AS orderNo FROM order_products WHERE id=?", productId);
+        if (orderRows.size() != 1) throw conflict("Виріб не знайдено");
+        long orderNo = ((Number) orderRows.get(0).get("orderNo")).longValue();
+
+        // Every terms mutation and the legacy commercial decision lock the order first.
+        db.queryForObject("SELECT OrderNo FROM orders WHERE OrderNo=? FOR UPDATE", Long.class, orderNo);
         List<Map<String, Object>> products = db.queryForList("""
                 SELECT p.id AS productId, p.order_no AS orderNo, p.due_date AS dueDate,
                        p.active, p.production_confirmed, o.BranchNo AS branchNo, o.StatusOrder AS orderStatus
                   FROM order_products p JOIN orders o ON o.OrderNo=p.order_no
-                 WHERE p.id=? FOR UPDATE
+                 WHERE p.id=?
                 """, productId);
         if (products.size() != 1) throw conflict("Виріб не знайдено");
         Map<String, Object> product = products.get(0);
@@ -65,14 +82,44 @@ public class ProductTermsApprovalService {
         return product;
     }
 
-    /** Bridges the existing measured-price calculation into the shared terms workflow. */
-    public void measuredPrice(long productId, BigDecimal baseline, BigDecimal current, String actor, String note) {
-        if (baseline.compareTo(current) == 0) return;
+    /** Reconciles the active terms proposal with every newly persisted measurement. */
+    public void measuredPrice(long productId, BigDecimal baseline, BigDecimal current,
+                              boolean priceNeedsApproval, String actor, String note) {
         List<Map<String, Object>> rows = db.queryForList("""
                 SELECT * FROM product_terms_approval
                  WHERE product_id=? AND status IN ('WAITING','RETURNED_FOR_CLARIFICATION') FOR UPDATE
                 """, productId);
         Map<String, Object> active = rows.isEmpty() ? null : rows.get(0);
+        if (!priceNeedsApproval) {
+            if (active == null || active.get("proposed_price") == null) return;
+            long id = ((Number) active.get("id")).longValue();
+            long revision = ((Number) active.get("revision")).longValue() + 1;
+            LocalDate originalDate = date(active.get("original_due_date"));
+            LocalDate proposedDate = date(active.get("proposed_due_date"));
+            String message = note == null ? "" : note.trim();
+            if (originalDate != null && proposedDate != null) {
+                db.update("""
+                        UPDATE product_terms_approval
+                           SET proposal_type='DEADLINE',original_price=NULL,proposed_price=NULL,
+                               status='WAITING',revision=?,note=?,decided_by=NULL,decided_at=NULL
+                         WHERE id=?
+                        """, revision, message, id);
+                event(id, revision, "PRICE_AUTO_RESOLVED_DEADLINE_RETAINED", actor, message,
+                        snapshot(productId, ProposalType.DEADLINE, null, null,
+                                originalDate, proposedDate, "WAITING", revision));
+            } else {
+                db.update("""
+                        UPDATE product_terms_approval
+                           SET status='AUTO_RESOLVED',revision=?,note=?,decided_by=?,decided_at=CURRENT_TIMESTAMP(6)
+                         WHERE id=?
+                        """, revision, message, actor, id);
+                event(id, revision, "PRICE_AUTO_RESOLVED", actor, message,
+                        snapshot(productId, ProposalType.valueOf(String.valueOf(active.get("proposal_type"))),
+                                (BigDecimal) active.get("original_price"), (BigDecimal) active.get("proposed_price"),
+                                originalDate, proposedDate, "AUTO_RESOLVED", revision));
+            }
+            return;
+        }
         BigDecimal originalPrice = active != null && active.get("original_price") != null
                 ? (BigDecimal) active.get("original_price") : baseline;
         LocalDate originalDate = active == null ? null : date(active.get("original_due_date"));
@@ -241,7 +288,7 @@ public class ProductTermsApprovalService {
     }
 
     public Object read(long productId, Authentication auth) {
-        lockProduct(productId, auth);
+        authorizeProductRead(productId, auth);
         List<Map<String, Object>> proposals = db.queryForList(
                 "SELECT * FROM product_terms_approval WHERE product_id=? ORDER BY id DESC", productId);
         List<Map<String, Object>> events = db.queryForList("""
@@ -250,6 +297,19 @@ public class ProductTermsApprovalService {
                  WHERE a.product_id=? ORDER BY e.id DESC LIMIT 100
                 """, productId);
         return Map.of("productId", productId, "proposals", proposals, "events", events);
+    }
+
+    private void authorizeProductRead(long productId, Authentication auth) {
+        User actor = user(auth);
+        List<Map<String, Object>> rows = db.queryForList("""
+                SELECT o.BranchNo AS branchNo
+                  FROM order_products p JOIN orders o ON o.OrderNo=p.order_no
+                 WHERE p.id=?
+                """, productId);
+        if (rows.size() != 1) throw conflict("Виріб не знайдено");
+        long branchNo = ((Number) rows.get(0).get("branchNo")).longValue();
+        if (!hasRole(actor, "ROLE_ADMIN") && actor.getAllowedBranches().stream()
+                .noneMatch(branch -> branch.getBranchNo() == branchNo)) throw denied();
     }
 
     public Object pending(Authentication auth) {
