@@ -52,7 +52,7 @@ class ProductTermsApprovalServiceTest {
                         "revision", 2L,
                         "proposal_type", "PRICE",
                         "original_price", new BigDecimal("100.00"),
-                        "proposed_price", new BigDecimal("120.00"),
+                        "proposed_price", new BigDecimal("120.00")
                 )));
 
         service.measuredPrice(10L, new BigDecimal("100.00"), new BigDecimal("103.00"),
@@ -99,6 +99,6 @@ class ProductTermsApprovalServiceTest {
 
         assertDoesNotThrow(() -> service.read(10L, auth));
 
-        verify(db, never()).queryForObject(contains("FOR UPDATE"), any(), any());
+        verify(db, never()).queryForObject(contains("FOR UPDATE"), eq(Long.class), any(Object[].class));
     }
 }
