@@ -17,8 +17,8 @@ import java.security.MessageDigest;
 @Service
 @Transactional(isolation=Isolation.READ_COMMITTED)
 public class CommercialService {
- private final JdbcTemplate db;private final UsersRepository users;private final PartPriceResolver prices;private final ObjectMapper json;
- public CommercialService(JdbcTemplate db,UsersRepository users,PartPriceResolver prices,ObjectMapper json){this.db=db;this.users=users;this.prices=prices;this.json=json;}
+ private final JdbcTemplate db;private final UsersRepository users;private final PartPriceResolver prices;private final ObjectMapper json;private final ProductTermsApprovalService terms;
+ public CommercialService(JdbcTemplate db,UsersRepository users,PartPriceResolver prices,ObjectMapper json,ProductTermsApprovalService terms){this.db=db;this.users=users;this.prices=prices;this.json=json;this.terms=terms;}
  private User user(Authentication a){if(a==null || !a.isAuthenticated())throw denied();var u=users.findByUsername(a.getName()).orElseThrow(CommercialService::denied);if(!role(u,"ROLE_ADMIN","ROLE_COUNTER","ROLE_LEVEL2","ROLE_MANAGER","ROLE_SELLER","ROLE_FOREMAN","ROLE_ACCOUNTANT","ROLE_BOOKKEEPER"))throw denied();return u;}
  private boolean role(User u,String... names){return u.getRoles().stream().anyMatch(r->Set.of(names).contains(r.getName()));}
  private void branch(User u,long branch){if(!role(u,"ROLE_ADMIN") && u.getAllowedBranches().stream().noneMatch(b->b.getBranchNo()==branch))throw denied();}
@@ -65,8 +65,12 @@ public class CommercialService {
   db.update("UPDATE product_price_approval SET current_retail=?,reseller_total=?,state=?,revision=revision+1,calculation_hash=? WHERE product_id=?",snapshot.get("retail"),snapshot.get("reseller"),waiting?"WAITING":"AUTO",hash,pid);
   if(waiting)db.update("UPDATE order_products SET production_state='ACCEPTED' WHERE id=? AND production_state='IN_PROGRESS'",pid);
   event(pid,((Number)old.get("revision")).longValue()+1,waiting?"WAITING":"AUTO",actor,note,snapshot);
+  terms.measuredPrice(pid,baseline,(BigDecimal)snapshot.get("retail"),waiting,actor,note);
  }
  public void requireReady(long pid){
+  var termsRows=db.queryForList("SELECT status FROM product_terms_approval WHERE product_id=? ORDER BY id DESC LIMIT 1",pid);
+  if(!termsRows.isEmpty() && Set.of("WAITING","RETURNED_FOR_CLARIFICATION","CLIENT_DECLINED").contains(termsRows.get(0).get("status")))
+   throw conflict("Виготовлення заблоковане: спочатку завершіть погодження умов із клієнтом");
   var rows=db.queryForList("SELECT state,calculation_hash FROM product_price_approval WHERE product_id=?",pid);if(rows.isEmpty())return;var row=rows.get(0);
   if(!Set.of("AUTO","APPROVED").contains(row.get("state")))throw conflict("Виготовлення заблоковане: збережіть обмір та отримайте погодження ціни, якщо відхилення більше 5%");
   if(!hash(snapshot(pid)).equals(row.get("calculation_hash")))throw conflict("Розрахунок змінився. Збережіть обмір для повторної перевірки ціни");
@@ -78,7 +82,11 @@ public class CommercialService {
  public Object read(long pid,Authentication a){var context=product(pid,a,false);var rows=db.queryForList("SELECT baseline_retail AS baseline,baseline_reseller AS baselineReseller,current_retail AS retail,reseller_total AS reseller,state,revision FROM product_price_approval WHERE product_id=?",pid);var result=new HashMap<String,Object>(context);result.put("pricing",rows.isEmpty()?null:rows.get(0));result.put("canApprove",role(user(a),"ROLE_ADMIN","ROLE_MANAGER","ROLE_SELLER","ROLE_LEVEL2","ROLE_COUNTER"));result.put("events",db.queryForList("SELECT revision,action,actor,note,snapshot,created_at AS createdAt FROM product_price_events WHERE product_id=? ORDER BY id DESC LIMIT 100",pid));return result;}
  public record Decision(@Positive long expectedRevision,boolean approve,@NotBlank @Size(max=2000) String note){}
  public Object decide(long pid,Decision r,Authentication a){
-  var u=user(a);if(!role(u,"ROLE_ADMIN","ROLE_MANAGER","ROLE_SELLER","ROLE_LEVEL2","ROLE_COUNTER"))throw denied();var context=product(pid,a,true);
+  var u=user(a);if(!role(u,"ROLE_ADMIN","ROLE_MANAGER","ROLE_SELLER","ROLE_LEVEL2","ROLE_COUNTER"))throw denied();
+  var context=product(pid,a,true);
+  // The order lock serializes this legacy path with terms proposals and decisions.
+  var activeTerms=db.queryForList("SELECT id FROM product_terms_approval WHERE product_id=? AND status IN ('WAITING','RETURNED_FOR_CLARIFICATION')",pid);
+  if(!activeTerms.isEmpty())return terms.decide(pid,new ProductTermsApprovalService.DecisionRequest(r.expectedRevision(),r.approve()?ProductTermsApproval.Decision.APPROVE:ProductTermsApproval.Decision.RETURN_FOR_CLARIFICATION,r.note()),a);
   if(db.queryForObject("SELECT COUNT(*) FROM order_products p JOIN orders o ON o.OrderNo=p.order_no WHERE p.id=? AND p.active=1 AND p.production_confirmed=0 AND o.StatusOrder NOT IN (5,10)",Long.class,pid)==0)throw conflict("Виріб уже завершено або скасовано");
   var rows=db.queryForList("SELECT state,revision,calculation_hash FROM product_price_approval WHERE product_id=?",pid);if(rows.isEmpty())throw conflict("Немає розрахунку для погодження");var row=rows.get(0);
   if(((Number)row.get("revision")).longValue()!=r.expectedRevision() || !Set.of("WAITING","REJECTED").contains(row.get("state")))throw conflict("Ціну вже змінено або погоджено. Оновіть картку");
