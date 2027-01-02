@@ -13,6 +13,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import static com.example.baget.orderproduct.WorkshopRules.State;
@@ -36,7 +37,7 @@ public class WorkshopService {
         this.db=db; this.orders=orders; this.production=production; this.reservations=reservations; this.users=users; this.json=json; this.reworks=reworks;
     }
     public record Event(long revision,String action,String actor,String note,LocalDateTime at,JsonNode snapshot) {}
-    public record Product(long id,String name,State state,long revision,BigDecimal widthMm,BigDecimal heightMm,
+    public record Product(long id,String name,LocalDate dueDate,State state,long revision,BigDecimal widthMm,BigDecimal heightMm,
             String note,String master,LocalDateTime acceptedAt,LocalDateTime completedAt,boolean confirmed,
             BigDecimal total,Long confirmedRevision,JsonNode confirmedCalculation,JsonNode configuration,
             List<ProductionService.Line> lines,List<Event> events,Map<String,Object> rework,
@@ -64,7 +65,7 @@ public class WorkshopService {
         var lines=production.view(id,auth).lines();
         var products=db.query("SELECT * FROM order_products WHERE order_no=? AND active=1 ORDER BY id",(rs,n)-> {
             long pid=rs.getLong("id");
-            return new Product(pid,rs.getString("client_product_id"),State.valueOf(rs.getString("production_state")),
+            return new Product(pid,rs.getString("client_product_id"),rs.getDate("due_date")==null?null:rs.getDate("due_date").toLocalDate(),State.valueOf(rs.getString("production_state")),
                 rs.getLong("production_revision"),rs.getBigDecimal("measured_width_mm"),rs.getBigDecimal("measured_height_mm"),
                 rs.getString("workshop_note"),rs.getString("assigned_master"),rs.getObject("accepted_at",LocalDateTime.class),
                 rs.getObject("completed_at",LocalDateTime.class),rs.getBoolean("production_confirmed"),rs.getBigDecimal("actual_total"),
