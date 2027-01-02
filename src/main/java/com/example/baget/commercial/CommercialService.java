@@ -17,8 +17,8 @@ import java.security.MessageDigest;
 @Service
 @Transactional(isolation=Isolation.READ_COMMITTED)
 public class CommercialService {
- private final JdbcTemplate db;private final UsersRepository users;private final PartPriceResolver prices;private final ObjectMapper json;
- public CommercialService(JdbcTemplate db,UsersRepository users,PartPriceResolver prices,ObjectMapper json){this.db=db;this.users=users;this.prices=prices;this.json=json;}
+ private final JdbcTemplate db;private final UsersRepository users;private final PartPriceResolver prices;private final ObjectMapper json;private final ProductTermsApprovalService terms;
+ public CommercialService(JdbcTemplate db,UsersRepository users,PartPriceResolver prices,ObjectMapper json,ProductTermsApprovalService terms){this.db=db;this.users=users;this.prices=prices;this.json=json;this.terms=terms;}
  private User user(Authentication a){if(a==null || !a.isAuthenticated())throw denied();var u=users.findByUsername(a.getName()).orElseThrow(CommercialService::denied);if(!role(u,"ROLE_ADMIN","ROLE_COUNTER","ROLE_LEVEL2","ROLE_MANAGER","ROLE_SELLER","ROLE_FOREMAN","ROLE_ACCOUNTANT","ROLE_BOOKKEEPER"))throw denied();return u;}
  private boolean role(User u,String... names){return u.getRoles().stream().anyMatch(r->Set.of(names).contains(r.getName()));}
  private void branch(User u,long branch){if(!role(u,"ROLE_ADMIN") && u.getAllowedBranches().stream().noneMatch(b->b.getBranchNo()==branch))throw denied();}
@@ -65,6 +65,7 @@ public class CommercialService {
   db.update("UPDATE product_price_approval SET current_retail=?,reseller_total=?,state=?,revision=revision+1,calculation_hash=? WHERE product_id=?",snapshot.get("retail"),snapshot.get("reseller"),waiting?"WAITING":"AUTO",hash,pid);
   if(waiting)db.update("UPDATE order_products SET production_state='ACCEPTED' WHERE id=? AND production_state='IN_PROGRESS'",pid);
   event(pid,((Number)old.get("revision")).longValue()+1,waiting?"WAITING":"AUTO",actor,note,snapshot);
+  if(waiting)terms.measuredPrice(pid,baseline,(BigDecimal)snapshot.get("retail"),actor,note);
  }
  public void requireReady(long pid){
   var rows=db.queryForList("SELECT state,calculation_hash FROM product_price_approval WHERE product_id=?",pid);if(rows.isEmpty())return;var row=rows.get(0);
