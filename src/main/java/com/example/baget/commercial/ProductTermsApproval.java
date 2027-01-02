@@ -47,10 +47,14 @@ public final class ProductTermsApproval {
             }
             boolean hasPrice = type == ProposalType.PRICE || type == ProposalType.PRICE_AND_DEADLINE;
             boolean hasDeadline = type == ProposalType.DEADLINE || type == ProposalType.PRICE_AND_DEADLINE;
-            if (hasPrice != (originalPrice != null && proposedPrice != null)) {
+            boolean hasBothPrices = originalPrice != null && proposedPrice != null;
+            boolean hasAnyPrice = originalPrice != null || proposedPrice != null;
+            if (hasPrice != hasBothPrices || (!hasPrice && hasAnyPrice)) {
                 throw new IllegalArgumentException("Price values must match proposal type");
             }
-            if (hasDeadline != (originalDueDate != null && proposedDueDate != null)) {
+            boolean hasBothDates = originalDueDate != null && proposedDueDate != null;
+            boolean hasAnyDate = originalDueDate != null || proposedDueDate != null;
+            if (hasDeadline != hasBothDates || (!hasDeadline && hasAnyDate)) {
                 throw new IllegalArgumentException("Due-date values must match proposal type");
             }
             if (originalPrice != null && (originalPrice.signum() < 0 || proposedPrice.signum() < 0)) {
