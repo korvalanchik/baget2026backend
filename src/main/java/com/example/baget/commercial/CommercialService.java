@@ -65,7 +65,7 @@ public class CommercialService {
   db.update("UPDATE product_price_approval SET current_retail=?,reseller_total=?,state=?,revision=revision+1,calculation_hash=? WHERE product_id=?",snapshot.get("retail"),snapshot.get("reseller"),waiting?"WAITING":"AUTO",hash,pid);
   if(waiting)db.update("UPDATE order_products SET production_state='ACCEPTED' WHERE id=? AND production_state='IN_PROGRESS'",pid);
   event(pid,((Number)old.get("revision")).longValue()+1,waiting?"WAITING":"AUTO",actor,note,snapshot);
-  if(waiting)terms.measuredPrice(pid,baseline,(BigDecimal)snapshot.get("retail"),actor,note);
+  terms.measuredPrice(pid,baseline,(BigDecimal)snapshot.get("retail"),waiting,actor,note);
  }
  public void requireReady(long pid){
   var termsRows=db.queryForList("SELECT status FROM product_terms_approval WHERE product_id=? ORDER BY id DESC LIMIT 1",pid);
@@ -83,9 +83,10 @@ public class CommercialService {
  public record Decision(@Positive long expectedRevision,boolean approve,@NotBlank @Size(max=2000) String note){}
  public Object decide(long pid,Decision r,Authentication a){
   var u=user(a);if(!role(u,"ROLE_ADMIN","ROLE_MANAGER","ROLE_SELLER","ROLE_LEVEL2","ROLE_COUNTER"))throw denied();
+  var context=product(pid,a,true);
+  // The order lock serializes this legacy path with terms proposals and decisions.
   var activeTerms=db.queryForList("SELECT id FROM product_terms_approval WHERE product_id=? AND status IN ('WAITING','RETURNED_FOR_CLARIFICATION')",pid);
   if(!activeTerms.isEmpty())return terms.decide(pid,new ProductTermsApprovalService.DecisionRequest(r.expectedRevision(),r.approve()?ProductTermsApproval.Decision.APPROVE:ProductTermsApproval.Decision.RETURN_FOR_CLARIFICATION,r.note()),a);
-  var context=product(pid,a,true);
   if(db.queryForObject("SELECT COUNT(*) FROM order_products p JOIN orders o ON o.OrderNo=p.order_no WHERE p.id=? AND p.active=1 AND p.production_confirmed=0 AND o.StatusOrder NOT IN (5,10)",Long.class,pid)==0)throw conflict("Виріб уже завершено або скасовано");
   var rows=db.queryForList("SELECT state,revision,calculation_hash FROM product_price_approval WHERE product_id=?",pid);if(rows.isEmpty())throw conflict("Немає розрахунку для погодження");var row=rows.get(0);
   if(((Number)row.get("revision")).longValue()!=r.expectedRevision() || !Set.of("WAITING","REJECTED").contains(row.get("state")))throw conflict("Ціну вже змінено або погоджено. Оновіть картку");
