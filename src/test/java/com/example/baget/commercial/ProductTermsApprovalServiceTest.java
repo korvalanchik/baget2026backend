@@ -53,8 +53,6 @@ class ProductTermsApprovalServiceTest {
                         "proposal_type", "PRICE",
                         "original_price", new BigDecimal("100.00"),
                         "proposed_price", new BigDecimal("120.00"),
-                        "original_due_date", null,
-                        "proposed_due_date", null
                 )));
 
         service.measuredPrice(10L, new BigDecimal("100.00"), new BigDecimal("103.00"),
