@@ -128,10 +128,12 @@ public class ProductTermsApprovalService {
 
         if (request.proposedPrice() != null) {
             List<Map<String, Object>> prices = db.queryForList(
-                    "SELECT baseline_retail,current_retail FROM product_price_approval WHERE product_id=? FOR UPDATE", productId);
+                    "SELECT baseline_retail,current_retail,state FROM product_price_approval WHERE product_id=? FOR UPDATE", productId);
             if (prices.isEmpty() || prices.get(0).get("current_retail") == null)
                 throw conflict("Для виробу ще немає актуального розрахунку ціни");
             if (originalPrice == null) originalPrice = (BigDecimal) prices.get(0).get("baseline_retail");
+            if (!Set.of("WAITING", "REJECTED").contains(prices.get(0).get("state")))
+                throw conflict("Для цієї зміни ціни не потрібне окреме погодження або розрахунок ще не заблокований");
             BigDecimal calculatedPrice = (BigDecimal) prices.get(0).get("current_retail");
             proposedPrice = request.proposedPrice();
             if (proposedPrice.compareTo(calculatedPrice) != 0)
