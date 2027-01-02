@@ -42,7 +42,7 @@ public class CalculatedOrderService {
             UsersRepository users, CustomerService customers, ObjectMapper json, Validator validator, EntityManager em) {
         this.db=db;this.preview=preview;this.reservations=reservations;this.users=users;this.customers=customers;this.json=json;this.validator=validator;this.em=em;
     }
-    public record ProductView(long id, String clientProductId, JsonNode configuration, JsonNode calculation,
+    public record ProductView(long id, String clientProductId, LocalDate dueDate, JsonNode configuration, JsonNode calculation,
                               BigDecimal total, List<InventoryReservations.Balance> materials) {}
     public record View(long orderNo,long revision,int statusOrder,String branchName,String commerceMode,long custNo,String company,
                        String phone,String address,String notice,LocalDate dueDate,
@@ -153,7 +153,7 @@ public class CalculatedOrderService {
                 orderNo,customer,branch,user.getId(),date(r.dueDate()),total,total,r.notice(),UUID.randomUUID().toString(),r.requestKey(),hash);
         db.update("UPDATE orders SET commerce_mode=?,commerce_partner_id=? WHERE OrderNo=?",settings.get("mode"),settings.get("partnerId"),orderNo);
         applyDeadlineApproval(orderNo, r.dueDate(), r.deadlineApprovedWithWorkshop(), user);
-        persist(orderNo,1,priced,auth.getName());
+        persist(orderNo,1,priced,r.dueDate(),auth.getName());
         for(long id:ids) reservations.refillPart(id,auth.getName());
         refreshPreliminaryInvoice(orderNo, settings.get("mode").toString());
         if(orderEvents!=null) orderEvents.publishEvent(new com.example.baget.telegram.OrderCopyCreated(orderNo));
@@ -184,7 +184,7 @@ public class CalculatedOrderService {
         db.update("DELETE FROM items WHERE OrderNo=?",orderNo);
         db.update("UPDATE order_products SET active=0 WHERE order_no=? AND active=1",orderNo);
         long revision=old.revision()+1;
-        persist(orderNo,revision,priced,auth.getName());
+        persist(orderNo,revision,priced,r.dueDate(),auth.getName());
         var total=priced.stream().map(p->p.result().total()).reduce(BigDecimal.ZERO,BigDecimal::add);
         db.update("UPDATE orders SET ItemsTotal=?,AmountDueN=GREATEST(0,?-COALESCE(AmountPaid,0)),Notice=?,ShipDate=?,calculation_revision=? WHERE OrderNo=?",
                 total,total,r.notice(),date(r.dueDate()),revision,orderNo);
@@ -254,8 +254,8 @@ public class CalculatedOrderService {
         if(headers.isEmpty()) throw error(HttpStatus.NOT_FOUND,"ORDER_NOT_FOUND","Замовлення не знайдено");
         var h=headers.get(0);access(auth,h.branchName(),allowFinanceRead);
         if(h.revision()==0) throw bad("Це замовлення створено у старій формі");
-        var products=db.query("SELECT id,client_product_id,configuration,calculation,total FROM order_products WHERE order_no=? AND active=1 ORDER BY id",
-                (rs,n)->new ProductView(rs.getLong(1),rs.getString(2),decode(rs.getString(3)),decode(rs.getString(4)),rs.getBigDecimal(5),reservations.balances(rs.getLong(1))),orderNo);
+        var products=db.query("SELECT id,client_product_id,due_date,configuration,calculation,total FROM order_products WHERE order_no=? AND active=1 ORDER BY id",
+                (rs,n)->new ProductView(rs.getLong(1),rs.getString(2),rs.getDate(3)==null?null:rs.getDate(3).toLocalDate(),decode(rs.getString(4)),decode(rs.getString(5)),rs.getBigDecimal(6),reservations.balances(rs.getLong(1))),orderNo);
         return new View(h.orderNo(),h.revision(),h.statusOrder(),h.branchName(),h.commerceMode(),h.custNo(),h.company(),h.phone(),h.address(),h.notice(),
                 h.dueDate(),h.deadlineApprovalStatus(),h.deadlineApprovedBy(),h.deadlineApprovedAt(),h.total(),products);
     }
@@ -268,11 +268,11 @@ public class CalculatedOrderService {
         return ids;
     }
     private static List<ProductPreviewResponse.Line> lines(EstimatePreviewResponse.Item c) { return c.product()!=null?c.product().lines():c.mounting().lines(); }
-    private void persist(long orderNo,long revision,List<Priced> priced,String actor) {
+    private void persist(long orderNo,long revision,List<Priced> priced,LocalDate dueDate,String actor) {
         long itemNo=1;
         for(var p:priced) {
-            db.update("INSERT INTO order_products(order_no,client_product_id,revision,configuration,calculation,total,tracking_id) VALUES(?,?,?,?,?,?,?)",
-                    orderNo,p.draft().clientProductId(),revision,encode(Map.of("schemaVersion",1,"draft",p.draft())),encode(p.result()),p.result().total(),UUID.randomUUID().toString());
+            db.update("INSERT INTO order_products(order_no,client_product_id,revision,configuration,calculation,total,due_date,tracking_id) VALUES(?,?,?,?,?,?,?,?)",
+                    orderNo,p.draft().clientProductId(),revision,encode(Map.of("schemaVersion",1,"draft",p.draft())),encode(p.result()),p.result().total(),date(dueDate),UUID.randomUUID().toString());
             long productId=db.queryForObject("SELECT id FROM order_products WHERE order_no=? AND revision=? AND client_product_id=?",Long.class,orderNo,revision,p.draft().clientProductId());
             var demand=new TreeMap<Long,BigDecimal>();
             for(int ci=0;ci<p.result().items().size();ci++) {
