@@ -33,6 +33,12 @@ CREATE TABLE product_terms_approval (
             AND original_price IS NOT NULL AND proposed_price IS NOT NULL
             AND original_due_date IS NOT NULL AND proposed_due_date IS NOT NULL)
     ),
+    CONSTRAINT chk_product_terms_values CHECK (
+        (original_price IS NULL OR original_price >= 0)
+        AND (proposed_price IS NULL OR proposed_price >= 0)
+        AND (original_price IS NULL OR proposed_price IS NULL OR original_price <> proposed_price)
+        AND (original_due_date IS NULL OR proposed_due_date IS NULL OR original_due_date <> proposed_due_date)
+    ),
     CONSTRAINT chk_product_terms_status CHECK (
         status IN ('WAITING', 'RETURNED_FOR_CLARIFICATION', 'APPROVED', 'CLIENT_DECLINED')
     ),
