@@ -24,6 +24,7 @@ class CommercialServiceTest {
   when(db.queryForList("SELECT * FROM product_price_approval WHERE product_id=?",10L)).thenReturn(List.of(Map.of("baseline_retail",n("100"),"revision",0L,"state","UNMEASURED")));
   when(db.queryForMap(startsWith("SELECT measured_width_mm"),eq(10L))).thenReturn(Map.of("measured_width_mm",n("300"),"measured_height_mm",n("400")));
   when(db.queryForList(startsWith("SELECT ItemNo,PartNo,actual_consumption"),eq(10L))).thenReturn(List.of(Map.of("ItemNo",1L,"PartNo",2L,"actual_consumption",n("2"),"billing_unit_price",n("60"),"reseller_unit_price",n("40"))));
+  when(db.queryForList(startsWith("SELECT * FROM product_terms_approval"),eq(10L))).thenReturn(List.of());
   service.measured(10,"master","Обмір");
   verify(db).update(startsWith("UPDATE product_price_approval SET current_retail"),eq(n("120.00")),eq(n("80.00")),eq("WAITING"),anyString(),eq(10L));
   verify(db).update("UPDATE order_products SET production_state='ACCEPTED' WHERE id=? AND production_state='IN_PROGRESS'",10L);
