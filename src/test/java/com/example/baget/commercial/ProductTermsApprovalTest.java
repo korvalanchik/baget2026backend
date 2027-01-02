@@ -50,6 +50,14 @@ class ProductTermsApprovalTest {
     }
 
     @Test
+    void rejectsPartialPriceValues() {
+        assertThrows(IllegalArgumentException.class, () -> new ProductTermsApproval.Proposal(
+                12, ProductTermsApproval.ProposalType.DEADLINE,
+                new BigDecimal("100.00"), null, LocalDate.of(2027, 1, 10),
+                LocalDate.of(2027, 1, 15), ""));
+    }
+
+    @Test
     void rejectsUnchangedTerms() {
         assertThrows(IllegalArgumentException.class, () -> new ProductTermsApproval.Proposal(
                 12, ProductTermsApproval.ProposalType.DEADLINE,
@@ -61,7 +69,8 @@ class ProductTermsApprovalTest {
     void decisionVocabularyKeepsClarificationSeparateFromDecline() {
         assertNotEquals(ProductTermsApproval.Decision.RETURN_FOR_CLARIFICATION,
                 ProductTermsApproval.Decision.CLIENT_DECLINED);
-        assertEquals(ProductTermsApproval.Status.RETURNED_FOR_CLARIFICATION.name(),
-                ProductTermsApproval.Decision.RETURN_FOR_CLARIFICATION.name().replace("RETURN_FOR", "RETURNED_FOR"));
+        assertEquals("RETURNED_FOR_CLARIFICATION",
+                ProductTermsApproval.Status.RETURNED_FOR_CLARIFICATION.name());
+        assertEquals("CLIENT_DECLINED", ProductTermsApproval.Status.CLIENT_DECLINED.name());
     }
 }
