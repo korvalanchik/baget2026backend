@@ -54,14 +54,14 @@ public class CommercialController {
 
     @PostMapping("/products/{product}/terms")
     public Object proposeTerms(@PathVariable long product,
-                               @RequestBody ProductTermsApprovalService.ProposalRequest request,
+                               @Valid @RequestBody ProductTermsApprovalService.ProposalRequest request,
                                Authentication auth) {
         return terms.propose(product, request, auth);
     }
 
     @PostMapping("/products/{product}/terms/decision")
     public Object decideTerms(@PathVariable long product,
-                              @RequestBody ProductTermsApprovalService.DecisionRequest request,
+                              @Valid @RequestBody ProductTermsApprovalService.DecisionRequest request,
                               Authentication auth) {
         return terms.decide(product, request, auth);
     }
