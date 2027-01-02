@@ -254,8 +254,8 @@ public class CalculatedOrderService {
         if(headers.isEmpty()) throw error(HttpStatus.NOT_FOUND,"ORDER_NOT_FOUND","Замовлення не знайдено");
         var h=headers.get(0);access(auth,h.branchName(),allowFinanceRead);
         if(h.revision()==0) throw bad("Це замовлення створено у старій формі");
-        var products=db.query("SELECT id,client_product_id,configuration,calculation,total FROM order_products WHERE order_no=? AND active=1 ORDER BY id",
-                (rs,n)->new ProductView(rs.getLong(1),rs.getString(2),decode(rs.getString(3)),decode(rs.getString(4)),rs.getBigDecimal(5),reservations.balances(rs.getLong(1))),orderNo);
+        var products=db.query("SELECT id,client_product_id,due_date,configuration,calculation,total FROM order_products WHERE order_no=? AND active=1 ORDER BY id",
+                (rs,n)->new ProductView(rs.getLong(1),rs.getString(2),rs.getDate(3)==null?null:rs.getDate(3).toLocalDate(),decode(rs.getString(4)),decode(rs.getString(5)),rs.getBigDecimal(6),reservations.balances(rs.getLong(1))),orderNo);
         return new View(h.orderNo(),h.revision(),h.statusOrder(),h.branchName(),h.commerceMode(),h.custNo(),h.company(),h.phone(),h.address(),h.notice(),
                 h.dueDate(),h.deadlineApprovalStatus(),h.deadlineApprovedBy(),h.deadlineApprovedAt(),h.total(),products);
     }
